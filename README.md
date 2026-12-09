@@ -30,7 +30,8 @@ click Apply."
    adjustable sensitivity threshold.
 3. **Preview** the match per object, per channel, before touching the
    scene — disable a channel you don't want, or manually reassign a
-   texture set or a single file.
+   texture set or a single file. The preview also flags the matches that
+   are probably wrong (see below), so you resolve them before applying.
 4. **Apply**: creates a new shader per object and wires baseColor,
    roughness, metallic, normal, emission, ambient occlusion (multiplied
    into base color), opacity, and — opt-in only — displacement.
@@ -45,6 +46,38 @@ SM_Rock  →  Rock  (95%)  ·  M_Rock_MAT
     – Rock_Height.png → displacement: not wired, displacement is opt-in
     ✘ no match: Rock_Curvature.png
 ```
+
+**Matching conflicts**: every object used to be matched on its own, so
+two objects could claim the *same* texture set and one of them would
+quietly get another asset's textures — the node graph perfect, the
+assignment wrong, and no warning anywhere. The preview now reports, with
+a ⚠ on the row itself:
+
+- **Conflicts** — two or more objects claiming one texture set.
+- **Ambiguous matches** — the runner-up is within `ambiguity_margin`
+  (default 0.05), shown with both candidates and both scores.
+- **Unused sets** — texture sets no object claimed, which is usually
+  where the object that lost a conflict should have ended up.
+- **A suggested one-to-one assignment** that gives each object its own
+  set. It is only ever a suggestion: nothing is applied until you accept
+  it or reassign by hand, and a set you pick by hand stays put — the
+  suggestion works around your choice instead of undoing it. Turn it off
+  with `suggest_conflict_resolution`.
+
+```
+⚠  CONFLICTS — these objects would share one texture set
+    M_Bombilla  ←  BOMBILLA, BOMBILLA.001, picobombilla
+⚠  AMBIGUOUS — the runner-up is almost as close
+    Text  →  M_Texto_2 (77%)   vs   M_Texto_MC (75%)
+→  SUGGESTED ONE-TO-ONE ASSIGNMENT
+    picobombilla  →  M_Bombilla_Pico
+```
+
+Duplicate suffixes are normalized before comparing, so Blender's
+`Text.001` and Maya's `Text1` score as `Text`, and a name that matches a
+set exactly once the studio prefix is off (`MATE` ↔ `M_Mate`) scores
+100% — which is what makes a duplicate's weaker claim stand out. Any
+conflict still unresolved when you apply is recorded in the report.
 
 **Render engine (Maya)**: Arnold, Redshift or V-Ray, picked in the UI.
 What changes per engine is only which shader to create and which input
@@ -155,9 +188,11 @@ table all live there, shared by both front-ends
 adds what's genuinely specific to its host application: the actual
 shader-node wiring, and the UI. This is also why the two UIs can never
 drift out of sync on translated strings — they read from the same
-table. The two single-file builds under `maya/` and `blender/` inline
-this same logic by hand and are not generated from it, so a change made
-here needs to be manually ported to those files too.
+table. The two single-file builds under `maya/` and `blender/` are
+**generated** from these sources by `build_standalone.py`: edit
+`advanced/`, run the generator, and commit both outputs. Never edit the
+generated files by hand — `build_standalone.py --check` fails when they
+are out of date.
 
 ### Installing the modular build
 
@@ -197,6 +232,8 @@ running script, pre-filled with sensible defaults. Key options:
 | `mesh_prefixes` | Studio naming prefixes stripped before matching (`SM_`, `SK_`, ...) |
 | `match_threshold` | Default fuzzy-match sensitivity (0.0–1.0); adjustable per-session from the UI |
 | `match_mode` | `"object_name"` or `"material_id"` — default matching strategy |
+| `ambiguity_margin` | How close the runner-up has to be for the match to be reported as ambiguous (default `0.05`) |
+| `suggest_conflict_resolution` | Propose a one-to-one assignment when objects collide (default `true`; it is only ever a suggestion) |
 | `enable_udim_detection` | Turn off if your naming convention triggers UDIM false positives |
 | `enable_displacement_wiring` | Off by default — see above |
 | `language` | `"en"` or `"es"` — default UI language |

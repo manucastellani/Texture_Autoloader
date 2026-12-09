@@ -1009,6 +1009,7 @@ class TextureAutoloaderDialog(QtWidgets.QDialog):
         self.folder: Optional[str] = None
         self.tex_map: Dict[str, List[str]] = {}
         self.matches: List[Dict[str, Any]] = []
+        self.match_summary: Dict[str, Any] = {}
         self.match_mode: str = "object_name"
         self.language: str = self.state.get(
             "language", self.config.get("language", core.DEFAULT_LANGUAGE))
@@ -1422,8 +1423,8 @@ class TextureAutoloaderDialog(QtWidgets.QDialog):
 
     # ── Helpers del árbol de matches ─────────────────────────
 
-    def _row_color_and_text(self, obj: str, tex_base: Optional[str],
-                             score: float) -> Tuple[str, QtGui.QColor]:
+    def _row_color_and_text(self, match: Dict[str, Any]) -> Tuple[str, QtGui.QColor]:
+        obj, tex_base, score = match["obj"], match["tex_base"], match["score"]
         short_obj = obj.split("|")[-1]
         pct = f"{score:.0%}"
         if tex_base:
@@ -1438,6 +1439,13 @@ class TextureAutoloaderDialog(QtWidgets.QDialog):
         else:
             text = f"  {pct:>5}   {short_obj}   →   {self._t('no_match')}"
             color = QtGui.QColor("#8A93A0")
+        # Un conflicto de matcheo pesa más que el puntaje: un 100% que dos
+        # objetos se reparten es justamente el caso que aplicaba texturas
+        # equivocadas sin avisar, así que la fila se pinta en ámbar.
+        warnings = core.match_warning_tags(match, self.language)
+        if warnings:
+            text += warnings
+            color = QtGui.QColor("#E8A33D")
         return text, color
 
     def _make_channel_item(self, parent: QtWidgets.QTreeWidgetItem, match_idx: int,
@@ -1455,10 +1463,14 @@ class TextureAutoloaderDialog(QtWidgets.QDialog):
         return child
 
     def _populate_tree(self) -> None:
+        # Antes de dibujar: los conflictos se recalculan acá, así que después
+        # de una reasignación manual los avisos de las filas quedan al día
+        # (analyze_matches limpia lo anotado antes y se puede repetir).
+        self.match_summary = core.analyze_matches(self.matches, self.tex_map, self._cfg())
         self.tree_matches.blockSignals(True)
         self.tree_matches.clear()
         for idx, m in enumerate(self.matches):
-            text, color = self._row_color_and_text(m["obj"], m["tex_base"], m["score"])
+            text, color = self._row_color_and_text(m)
             top = QtWidgets.QTreeWidgetItem([text])
             top.setForeground(0, color)
             top.setData(0, QtCore.Qt.UserRole, idx)
@@ -1470,8 +1482,14 @@ class TextureAutoloaderDialog(QtWidgets.QDialog):
 
     def _refresh_match_status(self) -> None:
         matched = sum(1 for m in self.matches if m["tex_base"])
-        self.lbl_match_status.setText(
-            "  " + self._t("match_status", matched=matched, total=len(self.matches)))
+        status = self._t("match_status", matched=matched, total=len(self.matches))
+        summary = getattr(self, "match_summary", None) or {
+            "conflicts": {}, "ambiguous": [], "unused_sets": []}
+        if summary["conflicts"] or summary["ambiguous"] or summary["unused_sets"]:
+            status += "    " + self._t(
+                "match_status_warnings", conflicts=len(summary["conflicts"]),
+                ambiguous=len(summary["ambiguous"]), unused=len(summary["unused_sets"]))
+        self.lbl_match_status.setText("  " + status)
 
     # ── Estado de sesión ──────────────────────────────────────
 
@@ -1648,6 +1666,11 @@ class TextureAutoloaderDialog(QtWidgets.QDialog):
         none_label = self._t("dialog_reassign_none")
         options = [none_label] + list(self.tex_map.keys())
         current = m["tex_base"] if m["tex_base"] in self.tex_map else none_label
+        # Cuando la asignación 1 a 1 propone otro set para este objeto, es el
+        # que viene preseleccionado: aceptar la sugerencia es un Enter.
+        suggested = m.get("suggestion")
+        if suggested in self.tex_map:
+            current = suggested
 
         choice, ok = QtWidgets.QInputDialog.getItem(
             self, self._t("dialog_reassign_title"),
@@ -1657,8 +1680,8 @@ class TextureAutoloaderDialog(QtWidgets.QDialog):
             return
 
         new_base = None if choice == none_label else choice
-        self.matches[match_idx] = core.build_match_entry(
-            m["obj"], new_base, 1.0 if new_base else 0.0, self.tex_map, self._cfg(), warn_fn=_warn)
+        core.reassign_match(self.matches, match_idx, new_base, self.tex_map,
+                            self._cfg(), warn_fn=_warn)
         self._populate_tree()
 
     def _on_edit_channel(self, match_idx: int, map_id: str) -> None:

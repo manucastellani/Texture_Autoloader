@@ -116,6 +116,7 @@ if not core.HAS_RAPIDFUZZ:
 
 _TEX_MAP: Dict[str, List[str]] = {}
 _MATCHES: List[Dict[str, Any]] = []
+_MATCH_SUMMARY: Dict[str, Any] = {}
 _LAST_REPORT: str = ""
 
 REPORT_TEXT_NAME = "TextureAutoloader_Report"
@@ -136,6 +137,26 @@ def _publish_report(report: str) -> str:
     text.clear()
     text.write(report)
     return text.name
+
+
+def _refresh_match_status(props) -> Dict[str, Any]:
+    """Recalcula los conflictos y actualiza la línea de estado del panel.
+
+    Se llama después de Smart Match y de cada reasignación manual, así los
+    avisos ⚠ de las filas quedan al día (analyze_matches es repetible)."""
+    global _MATCH_SUMMARY
+    config = _effective_config(props)
+    _MATCH_SUMMARY = core.analyze_matches(_MATCHES, _TEX_MAP, config)
+    matched = sum(1 for m in _MATCHES if m["tex_base"])
+    status = _t("match_status", matched=matched, total=len(_MATCHES))
+    if (_MATCH_SUMMARY["conflicts"] or _MATCH_SUMMARY["ambiguous"]
+            or _MATCH_SUMMARY["unused_sets"]):
+        status += "    " + _t("match_status_warnings",
+                              conflicts=len(_MATCH_SUMMARY["conflicts"]),
+                              ambiguous=len(_MATCH_SUMMARY["ambiguous"]),
+                              unused=len(_MATCH_SUMMARY["unused_sets"]))
+    props.match_status = status
+    return _MATCH_SUMMARY
 
 
 def _config() -> Dict[str, Any]:
@@ -716,6 +737,7 @@ def _scan_folder(props) -> Optional[str]:
         folder, config["suffix_strip_list"], set(config["texture_extensions"]),
         recursive=props.recursive)
     _MATCHES = []
+    _MATCH_SUMMARY.clear()
 
     total_files = sum(len(v) for v in _TEX_MAP.values())
     props.scan_info = _t("scan_info", sets=len(_TEX_MAP), files=total_files)
@@ -759,9 +781,13 @@ class TEXTUREAUTOLOADER_OT_smart_match(_TranslatedTooltip, Operator):
             object_entries, _TEX_MAP, config, match_mode=props.match_mode, warn_fn=_warn)
 
         matched = sum(1 for m in _MATCHES if m["tex_base"])
-        props.match_status = _t("match_status", matched=matched, total=len(_MATCHES))
+        summary = _refresh_match_status(props)
         _log_print(f"[TextureAutoloader] Smart Match ({props.match_mode}): "
-                   f"{matched}/{len(_MATCHES)}")
+                   f"{matched}/{len(_MATCHES)}"
+                   + (f" — {len(summary['conflicts'])} conflict(s), "
+                      f"{len(summary['ambiguous'])} ambiguous, "
+                      f"{len(summary['unused_sets'])} set(s) unused"
+                      if summary["conflicts"] or summary["ambiguous"] else ""))
         return {'FINISHED'}
 
 
@@ -792,6 +818,8 @@ class TEXTUREAUTOLOADER_OT_remove_match(_TranslatedTooltip, Operator):
         global _MATCHES
         if 0 <= self.match_index < len(_MATCHES):
             _MATCHES.pop(self.match_index)
+            # sacar un objeto del batch puede resolver un conflicto
+            _refresh_match_status(context.scene.texture_autoloader)
         return {'FINISHED'}
 
 
@@ -807,10 +835,9 @@ class TEXTUREAUTOLOADER_OT_reassign_match(_TranslatedTooltip, Operator):
         global _MATCHES
         if 0 <= self.match_index < len(_MATCHES):
             config = _effective_config(context.scene.texture_autoloader)
-            m = _MATCHES[self.match_index]
-            new_base = self.tex_base or None
-            _MATCHES[self.match_index] = core.build_match_entry(
-                m["obj"], new_base, 1.0 if new_base else 0.0, _TEX_MAP, config, warn_fn=_warn)
+            core.reassign_match(_MATCHES, self.match_index, self.tex_base or None,
+                                _TEX_MAP, config, warn_fn=_warn)
+            _refresh_match_status(context.scene.texture_autoloader)
         return {'FINISHED'}
 
 
@@ -1041,7 +1068,13 @@ class TEXTUREAUTOLOADER_PT_main(Panel):
                 header = row.row(align=True)
                 obj_short = m["obj"]
                 tex_label = m["tex_base"] if m["tex_base"] else core.tr(L, "no_match")
-                header.label(text=f"{m['score']:.0%}  {obj_short} → {tex_label}")
+                warning = core.match_warning_tags(m, L)
+                header.alert = bool(m.get("conflict_with") or m.get("ambiguous"))
+                header.label(text=f"{m['score']:.0%}  {obj_short} → {tex_label}",
+                             icon='ERROR' if warning else 'NONE')
+                if warning:
+                    # el panel es angosto: el motivo va en su propia línea
+                    _wrapped_label(row, warning.strip())
                 reassign_op = header.operator(
                     TEXTUREAUTOLOADER_OT_open_reassign_menu.bl_idname, text="", icon='DOWNARROW_HLT')
                 reassign_op.match_index = idx
@@ -1063,6 +1096,16 @@ class TEXTUREAUTOLOADER_PT_main(Panel):
                     ch_row.label(text=os.path.basename(ch["file"]) + tag)
 
             box.label(text=props.match_status)
+
+            # Conflictos, ambiguos, sets sin usar y la asignación sugerida,
+            # el mismo bloque que después aparece en el reporte.
+            warnings = core.build_warning_block(_MATCHES, _TEX_MAP, L)
+            if warnings:
+                warn_box = box.box()
+                warn_box.alert = True
+                for line in warnings:
+                    if line:
+                        _wrapped_label(warn_box, line.strip())
 
         box.operator(TEXTUREAUTOLOADER_OT_apply_all.bl_idname,
                      text=core.tr(L, "btn_apply_all"), icon='PLAY')
