@@ -34,7 +34,14 @@ failures = []
 
 
 def check(condition, message):
-    print(("  ok    " if condition else "  FAIL  ") + message)
+    line = ("  ok    " if condition else "  FAIL  ") + message
+    try:
+        print(line)
+    except UnicodeEncodeError:
+        # mayapy's console is cp1252: the ⚠ and → of a preview row would
+        # turn a passing check into a crash on the way out.
+        encoding = getattr(sys.stdout, "encoding", None) or "ascii"
+        print(line.encode(encoding, "backslashreplace").decode(encoding))
     sys.stdout.flush()
     if not condition:
         failures.append(message)
@@ -191,10 +198,69 @@ def run(build, tmp):
     try:
         dlg = dialog()
         built = dlg.windowTitle() != ""
-        dlg.close()
         check(built, "the Qt dialog builds")
+        check_conflicts_in_tree(ta, dlg, tmp, config)
+        dlg.close()
     except Exception as e:
+        import traceback
+        traceback.print_exc()
         check(False, "the Qt dialog builds: %s" % e)
+
+
+def check_conflicts_in_tree(ta, dlg, tmp, config):
+    """The scene that applied wrong textures silently, in the real tree.
+
+    Maya's duplicates are "Text1", not Blender's "Text.001" (a dot is not a
+    legal node name), so this is the same case with the other suffix."""
+    conflict_dir = os.path.join(tmp, "conflicts")
+    os.makedirs(conflict_dir)
+    for name in ("M_Texto_MC", "M_Texto_2", "M_Bombilla", "M_Bombilla_Filtro",
+                 "M_Bombilla_Pico", "M_Mate", "M_Mate_Interior", "M_Virola", "M_Hilo"):
+        for map_name in ("BaseColor", "Roughness", "Normal"):
+            write_png(os.path.join(conflict_dir, "%s_%s.png" % (name, map_name)))
+    import maya.cmds as cmds
+    objects = [cmds.polyCube(name=n)[0] for n in
+               ("Text", "Text1", "BOMBILLA", "BOMBILLA1", "picobombilla",
+                "MATE", "MATE1", "VIROLA", "Hilo")]
+
+    dlg.tex_map = ta.scan_folder(conflict_dir, config)
+    dlg.matches = ta.match_objects_to_textures(objects, dlg.tex_map, config)
+    dlg._populate_tree()
+
+    summary = dlg.match_summary
+    check(sorted(summary["conflicts"]) == ["M_Bombilla", "M_Mate", "M_Texto_2"],
+          "the tree flags the three conflicting sets (%s)" % sorted(summary["conflicts"]))
+    check(summary["unused_sets"] == ["M_Bombilla_Filtro", "M_Bombilla_Pico",
+                                     "M_Mate_Interior", "M_Texto_MC"],
+          "...and lists the sets nobody claimed (%s)" % summary["unused_sets"])
+
+    rows = {}
+    for i in range(dlg.tree_matches.topLevelItemCount()):
+        item = dlg.tree_matches.topLevelItem(i)
+        rows[dlg.matches[i]["obj"]] = (item.text(0), item.foreground(0).color().name())
+    text, color = rows["picobombilla"]
+    check("⚠" in text and "BOMBILLA" in text.split("⚠")[1],
+          "picobombilla's row says which objects it collides with (%r)" % text)
+    check("M_Bombilla_Pico" in text,
+          "...and which set the one-to-one assignment suggests")
+    check(color.lower() == "#e8a33d",
+          "a conflicting row is painted amber, whatever its score (%s)" % color)
+    check("⚠" not in rows["VIROLA"][0],
+          "an object with its own set carries no warning")
+    status = dlg.lbl_match_status.text()
+    check("3 conflict" in status and "4 set" in status,
+          "the status line counts the conflicts (%r)" % status)
+
+    #  And the reassignment that already exists resolves it
+    index = [i for i, m in enumerate(dlg.matches) if m["obj"] == "picobombilla"][0]
+    getattr(ta, "core", ta).reassign_match(dlg.matches, index, "M_Bombilla_Pico", dlg.tex_map, config)
+    dlg._populate_tree()
+    picobombilla = dlg.matches[index]
+    check(picobombilla["tex_base"] == "M_Bombilla_Pico"
+          and "conflict_with" not in picobombilla,
+          "reassigning by hand clears that object's conflict")
+    check("M_Bombilla_Pico" not in dlg.match_summary["unused_sets"],
+          "...and the set stops being listed as unused")
 
 
 def close_tool_logs():

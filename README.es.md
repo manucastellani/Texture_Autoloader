@@ -32,7 +32,9 @@ una carpeta, revisar los matches, click en Aplicar".
    typos/substrings) con un umbral de sensibilidad ajustable.
 3. **Preview** del match por objeto y por canal, antes de tocar la
    escena — podés desactivar un canal que no querés, o reasignar a mano
-   un set de texturas o un archivo puntual.
+   un set de texturas o un archivo puntual. El preview además marca los
+   matches que probablemente estén mal (ver más abajo), así los resolvés
+   antes de aplicar.
 4. **Aplica**: crea un shader nuevo por objeto y cablea baseColor,
    roughness, metallic, normal, emission, ambient occlusion (multiplicado
    sobre base color), opacity y — sólo si lo activás — displacement.
@@ -47,6 +49,40 @@ SM_Rock  →  Rock  (95%)  ·  M_Rock_MAT
     – Rock_Height.png → displacement: no se cablea, el displacement es opcional
     ✘ sin match: Rock_Curvature.png
 ```
+
+**Conflictos de matcheo**: antes cada objeto se matcheaba por separado,
+así que dos objetos podían reclamar el *mismo* set de texturas y uno de
+los dos se quedaba calladamente con las texturas de otro asset — el
+grafo de nodos perfecto, la asignación mal, y ningún aviso en ninguna
+parte. Ahora el preview reporta, con un ⚠ en la fila misma:
+
+- **Conflictos** — dos o más objetos reclamando un mismo set.
+- **Matcheos ambiguos** — el segundo candidato está a menos de
+  `ambiguity_margin` (por defecto 0.05), con los dos nombres y los dos
+  puntajes.
+- **Sets sin usar** — los que ningún objeto reclamó, que es normalmente
+  donde tenía que haber terminado el objeto que perdió el conflicto.
+- **Una asignación 1 a 1 sugerida**, con un set para cada objeto. Es
+  sólo una sugerencia: no se aplica nada hasta que la aceptés o
+  reasignes a mano, y un set que elegís a mano queda fijo — la
+  sugerencia se acomoda alrededor de tu elección en vez de deshacerla.
+  Se desactiva con `suggest_conflict_resolution`.
+
+```
+⚠  CONFLICTOS — estos objetos compartirían un mismo set
+    M_Bombilla  ←  BOMBILLA, BOMBILLA.001, picobombilla
+⚠  AMBIGUOS — el segundo candidato está casi igual de cerca
+    Text  →  M_Texto_2 (77%)   vs   M_Texto_MC (75%)
+→  ASIGNACIÓN 1 A 1 SUGERIDA
+    picobombilla  →  M_Bombilla_Pico
+```
+
+Los sufijos de duplicado se normalizan antes de comparar, así que el
+`Text.001` de Blender y el `Text1` de Maya puntúan como `Text`, y un
+nombre que coincide exacto una vez sacado el prefijo de estudio
+(`MATE` ↔ `M_Mate`) puntúa 100% — que es justamente lo que hace resaltar
+el reclamo más débil del duplicado. Todo conflicto que siga sin resolver
+cuando aplicás queda registrado en el reporte.
 
 **Motor de render (Maya)**: Arnold, Redshift o V-Ray, elegido desde la
 UI. Lo único que cambia por motor es qué shader crear y a qué input va
@@ -164,9 +200,10 @@ compartidos entre los dos front-ends
 agrega lo genuinamente específico de su aplicación: el cableado real de
 nodos de shading, y la interfaz. Por eso las dos UIs nunca quedan
 desincronizadas en los textos traducidos — leen de la misma tabla. Los
-dos builds de un solo archivo en `maya/` y `blender/` incluyen esta
-misma lógica copiada a mano, no generada automáticamente, así que un
-cambio hecho acá hay que portarlo a mano también a esos archivos.
+dos builds de un solo archivo en `maya/` y `blender/` se **generan**
+desde estas fuentes con `build_standalone.py`: se edita `advanced/`, se
+corre el generador y se commitean los dos archivos generados. No los
+edites a mano — `build_standalone.py --check` falla si quedaron viejos.
 
 ### Instalar la versión modular
 
@@ -208,6 +245,8 @@ clave:
 | `mesh_prefixes` | Prefijos de naming del estudio que se quitan antes de matchear (`SM_`, `SK_`, ...) |
 | `match_threshold` | Sensibilidad de fuzzy-match por defecto (0.0–1.0); ajustable por sesión desde la UI |
 | `match_mode` | `"object_name"` o `"material_id"` — estrategia de matching por defecto |
+| `ambiguity_margin` | Qué tan cerca tiene que estar el segundo candidato para reportar el match como ambiguo (por defecto `0.05`) |
+| `suggest_conflict_resolution` | Propone una asignación 1 a 1 cuando hay objetos en conflicto (por defecto `true`; nunca se aplica solo) |
 | `enable_udim_detection` | Desactivalo si tu convención de nombres genera falsos positivos de UDIM |
 | `enable_displacement_wiring` | Apagado por defecto — ver arriba |
 | `language` | `"en"` o `"es"` — idioma por defecto de la UI |

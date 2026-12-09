@@ -205,6 +205,62 @@ def run(tmp):
           "the Auto-Loader description describes Blender's own UI (es)")
 
     # ── The config's color_space is honored, not hardcoded ─────
+    _check_colorspace_from_config(addon, rock, props)
+
+    # ── Matching conflicts, in the real panel ───────────────────
+    #  Rescans a different folder, so it goes last.
+    _check_conflicts(addon, tmp, props)
+
+
+def _check_conflicts(addon, tmp, props):
+    """The scene that applied wrong textures silently: nine objects, nine
+    texture sets, three sets claimed more than once."""
+    core = getattr(addon, "core", addon)   # the single-file build inlines it
+    conflict_dir = os.path.join(tmp, "conflicts")
+    os.makedirs(conflict_dir)
+    sets = ["M_Texto_MC", "M_Texto_2", "M_Bombilla", "M_Bombilla_Filtro",
+            "M_Bombilla_Pico", "M_Mate", "M_Mate_Interior", "M_Virola", "M_Hilo"]
+    for name in sets:
+        for map_name in ("BaseColor", "Roughness", "Normal"):
+            write_png(os.path.join(conflict_dir, "%s_%s.png" % (name, map_name)))
+    objects = [make_mesh(n) for n in ("Text", "Text.001", "BOMBILLA", "BOMBILLA.001",
+                                      "picobombilla", "MATE", "MATE.001", "VIROLA", "Hilo")]
+    select_only(objects)
+    props.folder = conflict_dir
+    props.match_mode = "object_name"
+    bpy.ops.texture_autoloader.scan_folder()
+    bpy.ops.texture_autoloader.smart_match()
+
+    summary = addon._MATCH_SUMMARY
+    check(sorted(summary["conflicts"]) == ["M_Bombilla", "M_Mate", "M_Texto_2"],
+          "the panel flags the three conflicting sets (%s)" % sorted(summary["conflicts"]))
+    check(summary["unused_sets"] == ["M_Bombilla_Filtro", "M_Bombilla_Pico",
+                                     "M_Mate_Interior", "M_Texto_MC"],
+          "...and lists the sets nobody claimed (%s)" % summary["unused_sets"])
+    rows = {m["obj"]: core.match_warning_tags(m, "en") for m in addon._MATCHES}
+    check("⚠" in rows["picobombilla"] and "BOMBILLA" in rows["picobombilla"],
+          "picobombilla's row says which objects it collides with")
+    check("M_Bombilla_Pico" in rows["picobombilla"],
+          "...and which set the one-to-one assignment suggests")
+    check(rows["VIROLA"] == "", "an object with its own set carries no warning")
+    check(props.match_status.count("conflict") == 1,
+          "the status line counts the conflicts (%r)" % props.match_status)
+
+    #  Accepting the suggestion through the menu that already exists
+    index = [i for i, m in enumerate(addon._MATCHES) if m["obj"] == "picobombilla"][0]
+    bpy.ops.texture_autoloader.reassign_match(match_index=index,
+                                              tex_base="M_Bombilla_Pico")
+    picobombilla = addon._MATCHES[index]
+    check(picobombilla["tex_base"] == "M_Bombilla_Pico"
+          and "conflict_with" not in picobombilla,
+          "reassigning by hand clears that object's conflict")
+    check("M_Bombilla_Pico" not in addon._MATCH_SUMMARY["unused_sets"],
+          "...and the set stops being listed as unused")
+
+
+def _check_colorspace_from_config(addon, rock, props):
+    """A color_space edited in the config has to reach the image: Blender used
+    to hardcode it, so that key did nothing."""
     import json
     config_path = os.path.join(os.path.dirname(addon.__file__), "texture_autoloader_config.json")
     with open(config_path, encoding="utf-8") as f:

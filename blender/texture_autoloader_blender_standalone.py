@@ -189,6 +189,21 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "msg_select_meshes_unreal": (
             "Select one or more Static Meshes or Skeletal Meshes in the Content Browser first."),
         "msg_apply_question": "Create / update the Material Instances and assign them?",
+        # ── Matching conflicts ──
+        "conflict_tag": "  ⚠ same set as {objects}",
+        "ambiguous_tag": "  ⚠ almost a tie with {runner_up} ({score})",
+        "suggestion_tag": "  → suggested: {tex_base}",
+        "match_status_warnings": (
+            "{conflicts} conflict(s)  ·  {ambiguous} ambiguous  ·  {unused} set(s) unused"),
+        "report_conflicts_title": "⚠  CONFLICTS — these objects would share one texture set",
+        "report_conflict_line": "{tex_base}  ←  {objects}",
+        "report_ambiguous_title": "⚠  AMBIGUOUS — the runner-up is almost as close",
+        "report_ambiguous_line": "{obj}  →  {chosen} ({score})   vs   {runner_up} ({runner_up_score})",
+        "report_suggestion_title": (
+            "⚠  SUGGESTED ONE-TO-ONE ASSIGNMENT (nothing applied — reassign to accept it)"),
+        "report_suggestion_line": "{obj}  →  {tex_base}",
+        "conflicts_hint": (
+            "Double-click an object in the preview to reassign its texture set."),
     },
     "es": {
         "app_title": "TEXTURE AUTOLOADER",
@@ -315,6 +330,21 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "msg_select_meshes_unreal": (
             "Seleccioná primero uno o más Static Meshes o Skeletal Meshes en el Content Browser."),
         "msg_apply_question": "¿Crear / actualizar los Material Instances y asignarlos?",
+        # ── Conflictos de matcheo ──
+        "conflict_tag": "  ⚠ mismo set que {objects}",
+        "ambiguous_tag": "  ⚠ casi empata con {runner_up} ({score})",
+        "suggestion_tag": "  → sugerido: {tex_base}",
+        "match_status_warnings": (
+            "{conflicts} conflicto(s)  ·  {ambiguous} ambiguo(s)  ·  {unused} set(s) sin usar"),
+        "report_conflicts_title": "⚠  CONFLICTOS — estos objetos compartirían un mismo set",
+        "report_conflict_line": "{tex_base}  ←  {objects}",
+        "report_ambiguous_title": "⚠  AMBIGUOS — el segundo candidato queda casi igual de cerca",
+        "report_ambiguous_line": "{obj}  →  {chosen} ({score})   vs   {runner_up} ({runner_up_score})",
+        "report_suggestion_title": (
+            "⚠  ASIGNACIÓN 1 A 1 SUGERIDA (no se aplicó nada — reasigná para aceptarla)"),
+        "report_suggestion_line": "{obj}  →  {tex_base}",
+        "conflicts_hint": (
+            "Doble click en un objeto del preview para reasignarle el set de texturas."),
     },
 }
 
@@ -376,6 +406,15 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     # own yet, it automatically falls back to matching by object name —
     # it's never left unmatched just for lacking a material.
     "match_mode": "object_name",
+    # Two candidates whose scores differ by less than this are reported as an
+    # ambiguous match, with both names and both scores, instead of silently
+    # taking the first. 0.05 catches the real cases ("Text" scoring 0.771 for
+    # one texture set and 0.750 for another) without flagging every object.
+    "ambiguity_margin": 0.05,
+    # When several objects claim the same texture set, propose a one-to-one
+    # assignment in the preview. It is only ever a suggestion: nothing is
+    # applied until you accept it, or reassign by hand.
+    "suggest_conflict_resolution": True,
     "language": DEFAULT_LANGUAGE,
     "texture_extensions": [".png", ".jpg", ".jpeg", ".tga", ".tiff",
                             ".tif", ".exr", ".hdr", ".bmp"],
@@ -708,8 +747,27 @@ def _owning_set(base: str, set_names: List[str]) -> Optional[str]:
     return max(owners, key=len) if owners else None
 
 
+# The index a DCC appends when you duplicate something: Blender's ".001",
+# Maya's "_001", or a bare trailing number. It says "this is another copy of
+# that object", never anything about which texture set it wants, so it is
+# dropped before matching — otherwise "Text.001" scored 0.571 against the set
+# that "Text" matched at 0.771, purely from the digits. A bare number is only
+# dropped when something is left to match on, so "001" stays "001".
+_DUPLICATE_INDEX_RE = re.compile(r'[._\-]\d{1,4}$')
+_BARE_INDEX_RE = re.compile(r'(?<=[^\W\d_])\d{1,4}$')
+
+
+def strip_duplicate_index(name: str) -> str:
+    stripped = _DUPLICATE_INDEX_RE.sub('', name)
+    if stripped == name:
+        candidate = _BARE_INDEX_RE.sub('', name)
+        if len(candidate) >= 3:
+            stripped = candidate
+    return stripped or name
+
+
 def mesh_base_name(obj: str, mesh_prefixes: List[str]) -> str:
-    """Logical mesh name: no studio prefix, no LOD, no trailing index."""
+    """Logical mesh name: no studio prefix, no LOD, no duplicate index."""
     n = obj.split("|")[-1]  # Maya long-name safe; harmless no-op for Blender names
     for p in mesh_prefixes:
         if n.upper().startswith(p.upper()):
@@ -718,8 +776,7 @@ def mesh_base_name(obj: str, mesh_prefixes: List[str]) -> str:
     n = re.sub(r'Shape$', '', n)
     n = re.sub(r'_LOD\d$', '', n)
     n = re.sub(r'_[A-Z]$', '', n)
-    n = re.sub(r'_\d+$', '', n)
-    return n
+    return strip_duplicate_index(n)
 
 
 # "txa" is this tool's own Blender material suffix (M_<name>_TXA): without it,
@@ -769,7 +826,14 @@ def _fuzzy_ratio(a: str, b: str) -> float:
     return difflib.SequenceMatcher(None, a, b).ratio()
 
 
-def similarity(a: str, b: str) -> float:
+def _without_prefix(name: str, prefixes) -> str:
+    for p in prefixes:
+        if name.upper().startswith(p.upper()):
+            return name[len(p):]
+    return name
+
+
+def similarity(a: str, b: str, prefixes=()) -> float:
     """
     0..1 similarity between two names, tolerant of typos.
 
@@ -777,6 +841,10 @@ def similarity(a: str, b: str) -> float:
     kept apart instead of collapsing into one flat bonus:
 
       - same name ignoring separators and case -> 1.0
+      - same name once the studio prefix and the duplicate index are dropped
+        ("MATE" vs the texture set "M_Mate") -> also 1.0, but only when
+        `prefixes` is given, since only the caller knows the studio's
+        convention (see compute_matches)
       - every WORD of one name is a word of the other ("Cabeza" vs
         "Modelado2_Cabeza", "Hero" vs "SK_Hero_Body") -> at least 0.90, since
         that is how artists actually name texture sets
@@ -790,12 +858,21 @@ def similarity(a: str, b: str) -> float:
     the sensitivity slider had no effect between those values. Everything that
     is neither of the above still falls back to the fuzzy ratio, which is what
     catches typos ("brazos" vs "Braxos").
+
+    Telling an exact match from a merely good one is what makes a conflict
+    legible: when "MATE" scores 1.0 for "M_Mate", the duplicate "MATE.001"
+    that also lands there is visibly the weaker claim.
     """
     flat_a, flat_b = _flat_name(a), _flat_name(b)
     if not flat_a or not flat_b:
         return 0.0
     if flat_a == flat_b:
         return 1.0
+    if prefixes:
+        core_a = _flat_name(strip_duplicate_index(_without_prefix(a, prefixes)))
+        core_b = _flat_name(strip_duplicate_index(_without_prefix(b, prefixes)))
+        if core_a and core_a == core_b:
+            return 1.0
 
     score = _fuzzy_ratio(flat_a, flat_b)
     words_a, words_b = _name_words(a), _name_words(b)
@@ -837,23 +914,34 @@ def scan_texture_folder(folder: str, suffix_strip_list: List[str],
     return result
 
 
-def compute_matches(obj_names: List[str], tex_bases: List[str],
-                     threshold: float) -> List[Tuple[str, Optional[str], float]]:
-    """
-    Pairs each logical object name with the best tex_base by similarity.
+MAX_CANDIDATES = 3
+
+
+def rank_candidates(obj_base: str, tex_bases: List[str],
+                     prefixes=()) -> List[Tuple[str, float]]:
+    """[(tex_base, score), ...] best first, for one object name.
 
     Ties are broken deterministically: fewer extra words first (so "Cabeza"
     prefers "Modelado2_Cabeza" over "Modelado2_CabezaExtra"), then shorter
     name, then alphabetical. Picking the first candidate instead meant the
     winner depended on the order the folder happened to list the files in.
     """
+    ranked = sorted(
+        ((similarity(obj_base, tb, prefixes), len(_name_words(tb)), len(tb), tb.lower(), tb)
+         for tb in tex_bases),
+        key=lambda c: (-c[0], c[1], c[2], c[3]))
+    return [(c[4], c[0]) for c in ranked]
+
+
+def compute_matches(obj_names: List[str], tex_bases: List[str],
+                     threshold: float,
+                     prefixes=()) -> List[Tuple[str, Optional[str], float]]:
+    """Pairs each logical object name with the best tex_base by similarity
+    (see rank_candidates for how ties are resolved)."""
     results = []
     for obj_base in obj_names:
-        ranked = sorted(
-            ((similarity(obj_base, tb), len(_name_words(tb)), len(tb), tb.lower(), tb)
-             for tb in tex_bases),
-            key=lambda c: (-c[0], c[1], c[2], c[3]))
-        best_score, best_base = (ranked[0][0], ranked[0][4]) if ranked else (0.0, None)
+        ranked = rank_candidates(obj_base, tex_bases, prefixes)
+        best_base, best_score = ranked[0] if ranked else (None, 0.0)
         results.append((obj_base, best_base if best_score >= threshold else None, best_score))
     return results
 
@@ -1094,21 +1182,187 @@ def match_names_to_textures(named_entries: List[Tuple[str, Any]],
     logical_name can also be a list of candidate names, most specific
     first: the best score over all of them wins, and on a tie the earlier
     candidate keeps it. A slot "Body" on SM_Hero tries "Hero_Body" before
-    "Body", so a folder with Hero_Body and Villain_Body maps it right."""
+    "Body", so a folder with Hero_Body and Villain_Body maps it right.
+
+    Each entry keeps the runners-up in `candidates`, which is what lets
+    analyze_matches tell an ambiguous match from a clear one and what the
+    preview shows when it asks you to choose."""
     tex_bases = list(tex_map.keys())
     threshold = config["match_threshold"]
+    prefixes = config.get("mesh_prefixes") or ()
     entries = []
     for key, names in named_entries:
-        candidates = [names] if isinstance(names, str) else list(names)
-        best_base, best_score = None, 0.0
-        for _name, tex_base, score in compute_matches(candidates, tex_bases, 0.0):
-            if tex_base is not None and score > best_score:
-                best_base, best_score = tex_base, score
+        logical_names = [names] if isinstance(names, str) else list(names)
+        ranked: List[Tuple[str, float]] = []
+        for name in logical_names:
+            for tex_base, score in rank_candidates(name, tex_bases, prefixes):
+                ranked.append((tex_base, score))
+        # keep the best score per texture set, best first
+        best_per_set: Dict[str, float] = {}
+        for tex_base, score in ranked:
+            if score > best_per_set.get(tex_base, -1.0):
+                best_per_set[tex_base] = score
+        candidates = sorted(best_per_set.items(), key=lambda c: (-c[1], c[0].lower()))
+        best_base, best_score = candidates[0] if candidates else (None, 0.0)
         if best_score < threshold:
             best_base = None
-        entries.append(build_match_entry(key, best_base, best_score, tex_map, config,
-                                         warn_fn=warn_fn))
+        entry = build_match_entry(key, best_base, best_score, tex_map, config,
+                                  warn_fn=warn_fn)
+        entry["candidates"] = candidates[:MAX_CANDIDATES]
+        entry["match_names"] = logical_names
+        entries.append(entry)
+    analyze_matches(entries, tex_map, config)
     return entries
+
+
+# ══════════════════════════════════════════════════════════════
+#  CONFLICTOS DE MATCHEO
+#  Cada objeto se matchea por separado, así que nada impide que dos
+#  reclamen el mismo set de texturas y que uno de los dos quede con las
+#  texturas de otra cosa. Eso pasaba sin un solo aviso: el grafo de nodos
+#  quedaba perfecto y el error era de asignación. Acá se detecta antes de
+#  aplicar; resolverlo sigue siendo decisión del artista.
+# ══════════════════════════════════════════════════════════════
+
+def claimed_sets(matches: List[Dict[str, Any]]) -> Dict[str, List[str]]:
+    """{tex_base: [objetos que lo reclaman]}, en el orden de los matches."""
+    claimed: Dict[str, List[str]] = {}
+    for m in matches:
+        if m.get("tex_base"):
+            claimed.setdefault(m["tex_base"], []).append(m["obj"])
+    return claimed
+
+
+def suggest_assignment(matches: List[Dict[str, Any]], tex_map: Dict[str, List[str]],
+                        config: Dict[str, Any]) -> Dict[str, str]:
+    """{objeto: set} para una asignación 1 a 1 que resuelva los conflictos.
+
+    Greedy por puntaje descendente sin repetir sets, sobre los objetos que
+    están en conflicto y los sets en disputa más los que no usó nadie. Los
+    objetos que ya tenían un set para ellos solos no se tocan. El orden es
+    `(-puntaje, objeto, set)`, así que el resultado no depende de en qué
+    orden se seleccionaron los objetos en la escena.
+
+    No es la asignación de suma máxima (húngara): maximizar la suma mueve
+    objetos que ya estaban bien para ganar unas décimas en otro. Greedy
+    respeta el match más fuerte primero, que es lo que un artista espera
+    ver. Nunca se aplica solo: la UI lo muestra como sugerencia.
+    """
+    prefixes = config.get("mesh_prefixes") or ()
+    threshold = config.get("match_threshold", 0.60)
+    claimed = claimed_sets(matches)
+    disputed = {s for s, objs in claimed.items() if len(objs) > 1}
+    if not disputed:
+        return {}
+
+    pool = sorted(disputed | {s for s in tex_map if s not in claimed})
+    candidates = [m for m in matches if m.get("tex_base") in disputed]
+    pairs = []
+    for m in candidates:
+        names = m.get("match_names") or [m["obj"]]
+        for tex_base in pool:
+            score = max(similarity(n, tex_base, prefixes) for n in names)
+            pairs.append((score, m["obj"], tex_base))
+    pairs.sort(key=lambda p: (-p[0], p[1], p[2]))
+
+    assignment: Dict[str, str] = {}
+    taken_objs, taken_sets = set(), set()
+    # Un set elegido a mano queda fijo: la sugerencia acomoda el resto
+    # alrededor de esa decisión en vez de proponer deshacerla.
+    for m in candidates:
+        if m.get("reassigned"):
+            taken_objs.add(m["obj"])
+            taken_sets.add(m["tex_base"])
+    for score, obj, tex_base in pairs:
+        if obj in taken_objs or tex_base in taken_sets or score < threshold:
+            continue
+        assignment[obj] = tex_base
+        taken_objs.add(obj)
+        taken_sets.add(tex_base)
+    return assignment
+
+
+def reassign_match(matches: List[Dict[str, Any]], index: int, tex_base: Optional[str],
+                    tex_map: Dict[str, List[str]], config: Dict[str, Any],
+                    warn_fn: Optional[Callable[[str], None]] = None) -> Dict[str, Any]:
+    """Cambia a mano el set de un match (el doble click / menú de reasignar) y
+    deja los avisos al día.
+
+    Conserva `candidates` y `match_names`, así la sugerencia sigue sabiendo
+    con qué nombre comparar, y marca la entrada como `reassigned`: una
+    elección explícita no se vuelve a señalar como ambigua ni se sugiere
+    moverla, pero si choca con otro objeto el conflicto igual aparece."""
+    previous = matches[index]
+    entry = build_match_entry(previous["obj"], tex_base, 1.0 if tex_base else 0.0,
+                              tex_map, config, warn_fn=warn_fn)
+    for key in ("candidates", "match_names"):
+        if key in previous:
+            entry[key] = previous[key]
+    entry["reassigned"] = True
+    matches[index] = entry
+    analyze_matches(matches, tex_map, config)
+    return entry
+
+
+def analyze_matches(matches: List[Dict[str, Any]],
+                     tex_map: Optional[Dict[str, List[str]]] = None,
+                     config: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
+    """Anota los matches con los conflictos y las ambigüedades, y devuelve el
+    resumen que usan las vistas previas y el reporte.
+
+    En cada match, cuando corresponde:
+      conflict_with  otros objetos que reclaman el mismo set
+      ambiguous      {"runner_up", "runner_up_score", "margin"} si el segundo
+                     candidato está a menos de `ambiguity_margin`
+      suggestion     el set que propone la asignación 1 a 1, si difiere
+
+    Devuelve {"conflicts": {set: [objetos]}, "ambiguous": [objetos],
+    "unused_sets": [...], "suggestion": {objeto: set}}.
+
+    Se puede llamar las veces que haga falta: primero limpia lo anotado
+    antes, así los front-ends la corren de nuevo después de cada
+    reasignación manual y los avisos se actualizan solos.
+    """
+    config = config if config is not None else DEFAULT_CONFIG
+    margin = float(config.get("ambiguity_margin", 0.05) or 0.0)
+
+    for m in matches:
+        for key in ("conflict_with", "ambiguous", "suggestion"):
+            m.pop(key, None)
+
+    claimed = claimed_sets(matches)
+    conflicts = {s: objs for s, objs in claimed.items() if len(objs) > 1}
+    ambiguous: List[str] = []
+
+    for m in matches:
+        others = [o for o in conflicts.get(m.get("tex_base"), []) if o != m["obj"]]
+        if others:
+            m["conflict_with"] = others
+        candidates = m.get("candidates") or []
+        if m.get("reassigned"):
+            continue  # lo eligió el artista; no se le discute el puntaje
+        if m.get("tex_base") and len(candidates) > 1 and candidates[0][0] == m["tex_base"]:
+            gap = candidates[0][1] - candidates[1][1]
+            if gap < margin:
+                m["ambiguous"] = {
+                    "runner_up": candidates[1][0],
+                    "runner_up_score": candidates[1][1],
+                    "margin": gap,
+                }
+                ambiguous.append(m["obj"])
+
+    unused = sorted(s for s in (tex_map or {}) if s not in claimed)
+
+    suggestion: Dict[str, str] = {}
+    if conflicts and config.get("suggest_conflict_resolution", True):
+        suggestion = suggest_assignment(matches, tex_map or {}, config)
+        for m in matches:
+            proposed = suggestion.get(m["obj"])
+            if proposed and proposed != m.get("tex_base"):
+                m["suggestion"] = proposed
+
+    return {"conflicts": conflicts, "ambiguous": ambiguous,
+            "unused_sets": unused, "suggestion": suggestion}
 
 
 def new_apply_result(material: Optional[str] = None) -> Dict[str, Any]:
@@ -1214,6 +1468,69 @@ def _reason_text(language: str, skipped: Any) -> str:
     return str(skipped)
 
 
+def match_warning_tags(match: Dict[str, Any], language: str = DEFAULT_LANGUAGE) -> str:
+    """Los avisos de un match como texto para pegar al final de su fila, en el
+    preview de cualquier front-end (y en el reporte). Vacío si no hay nada que
+    avisar. Las anotaciones las pone analyze_matches."""
+    tags = []
+    if match.get("conflict_with"):
+        tags.append(tr(language, "conflict_tag",
+                       objects=", ".join(o.split("|")[-1] for o in match["conflict_with"])))
+    ambiguous = match.get("ambiguous")
+    if ambiguous:
+        tags.append(tr(language, "ambiguous_tag", runner_up=ambiguous["runner_up"],
+                       score=f"{ambiguous['runner_up_score']:.0%}"))
+    if match.get("suggestion"):
+        tags.append(tr(language, "suggestion_tag", tex_base=match["suggestion"]))
+    return "".join(tags)
+
+
+def build_warning_block(matches: List[Dict[str, Any]],
+                         tex_map: Optional[Dict[str, List[str]]] = None,
+                         language: str = DEFAULT_LANGUAGE) -> List[str]:
+    """Las líneas ⚠ del final: conflictos, ambiguos, sets sin usar y la
+    asignación sugerida. Lee lo que anotó analyze_matches, así que el reporte
+    no vuelve a decidir nada."""
+    L = language
+    lines: List[str] = []
+    claimed = claimed_sets(matches)
+    conflicts = {s: objs for s, objs in claimed.items() if len(objs) > 1}
+
+    if conflicts:
+        lines += ["", tr(L, "report_conflicts_title")]
+        for tex_base, objs in sorted(conflicts.items()):
+            lines.append("    " + tr(L, "report_conflict_line", tex_base=tex_base,
+                                     objects=", ".join(o.split("|")[-1] for o in objs)))
+
+    ambiguous = [m for m in matches if m.get("ambiguous")]
+    if ambiguous:
+        lines += ["", tr(L, "report_ambiguous_title")]
+        for m in ambiguous:
+            lines.append("    " + tr(
+                L, "report_ambiguous_line", obj=m["obj"].split("|")[-1],
+                chosen=m["tex_base"], score=f"{m.get('score', 0.0):.0%}",
+                runner_up=m["ambiguous"]["runner_up"],
+                runner_up_score=f"{m['ambiguous']['runner_up_score']:.0%}"))
+
+    suggested = [m for m in matches if m.get("suggestion")]
+    if suggested:
+        lines += ["", tr(L, "report_suggestion_title")]
+        for m in suggested:
+            lines.append("    " + tr(L, "report_suggestion_line",
+                                     obj=m["obj"].split("|")[-1],
+                                     tex_base=m["suggestion"]))
+
+    if tex_map:
+        unused = [f"{name} ({len(files)})" for name, files in sorted(tex_map.items())
+                  if name not in claimed]
+        if unused:
+            lines += ["", tr(L, "report_unused_sets", sets=", ".join(unused))]
+
+    if conflicts or ambiguous:
+        lines += ["", tr(L, "conflicts_hint")]
+    return lines
+
+
 def build_report(matches: List[Dict[str, Any]], language: str = DEFAULT_LANGUAGE,
                  tex_map: Optional[Dict[str, List[str]]] = None,
                  preview: bool = False) -> str:
@@ -1226,7 +1543,12 @@ def build_report(matches: List[Dict[str, Any]], language: str = DEFAULT_LANGUAGE
 
     With preview=True (before applying) channels are listed as planned
     ("•") instead of ✔/✘. If `tex_map` is given, texture sets that no
-    object used are listed at the end."""
+    object used are listed at the end.
+
+    Objects whose match is in conflict or ambiguous carry a ⚠ tag on their
+    header, and the matching conflicts are summed up at the end (see
+    build_warning_block) — in the preview so you can fix them before
+    applying, and in the final report so an unresolved one is on record."""
     L = language
     lines = [tr(L, "report_title_preview" if preview else "report_title"), ""]
     counts = {"ok": 0, "fail": 0, "skip": 0}
@@ -1246,6 +1568,7 @@ def build_report(matches: List[Dict[str, Any]], language: str = DEFAULT_LANGUAGE
         header = f"{name}  →  {m['tex_base']}  ({m.get('score', 0.0):.0%})"
         if result.get("material"):
             header += f"  ·  {result['material']}"
+        header += match_warning_tags(m, L)
         lines.append(header)
 
         status = m.get("status")
@@ -1287,12 +1610,7 @@ def build_report(matches: List[Dict[str, Any]], language: str = DEFAULT_LANGUAGE
         for f in m.get("unrecognized", []):
             add(REPORT_FAIL, f"{tr(L, 'report_no_match')}: {os.path.basename(f)}", "fail")
 
-    if tex_map:
-        used = {m.get("tex_base") for m in matches}
-        unused = [f"{name} ({len(files)})" for name, files in sorted(tex_map.items())
-                  if name not in used]
-        if unused:
-            lines += ["", tr(L, "report_unused_sets", sets=", ".join(unused))]
+    lines += build_warning_block(matches, tex_map, L)
 
     lines.append("")
     if preview:
@@ -1361,6 +1679,7 @@ if not HAS_RAPIDFUZZ:
 
 _TEX_MAP: Dict[str, List[str]] = {}
 _MATCHES: List[Dict[str, Any]] = []
+_MATCH_SUMMARY: Dict[str, Any] = {}
 _LAST_REPORT: str = ""
 
 REPORT_TEXT_NAME = "TextureAutoloader_Report"
@@ -1381,6 +1700,26 @@ def _publish_report(report: str) -> str:
     text.clear()
     text.write(report)
     return text.name
+
+
+def _refresh_match_status(props) -> Dict[str, Any]:
+    """Recalcula los conflictos y actualiza la línea de estado del panel.
+
+    Se llama después de Smart Match y de cada reasignación manual, así los
+    avisos ⚠ de las filas quedan al día (analyze_matches es repetible)."""
+    global _MATCH_SUMMARY
+    config = _effective_config(props)
+    _MATCH_SUMMARY = analyze_matches(_MATCHES, _TEX_MAP, config)
+    matched = sum(1 for m in _MATCHES if m["tex_base"])
+    status = _t("match_status", matched=matched, total=len(_MATCHES))
+    if (_MATCH_SUMMARY["conflicts"] or _MATCH_SUMMARY["ambiguous"]
+            or _MATCH_SUMMARY["unused_sets"]):
+        status += "    " + _t("match_status_warnings",
+                              conflicts=len(_MATCH_SUMMARY["conflicts"]),
+                              ambiguous=len(_MATCH_SUMMARY["ambiguous"]),
+                              unused=len(_MATCH_SUMMARY["unused_sets"]))
+    props.match_status = status
+    return _MATCH_SUMMARY
 
 
 def _config() -> Dict[str, Any]:
@@ -1961,6 +2300,7 @@ def _scan_folder(props) -> Optional[str]:
         folder, config["suffix_strip_list"], set(config["texture_extensions"]),
         recursive=props.recursive)
     _MATCHES = []
+    _MATCH_SUMMARY.clear()
 
     total_files = sum(len(v) for v in _TEX_MAP.values())
     props.scan_info = _t("scan_info", sets=len(_TEX_MAP), files=total_files)
@@ -2004,9 +2344,13 @@ class TEXTUREAUTOLOADER_OT_smart_match(_TranslatedTooltip, Operator):
             object_entries, _TEX_MAP, config, match_mode=props.match_mode, warn_fn=_warn)
 
         matched = sum(1 for m in _MATCHES if m["tex_base"])
-        props.match_status = _t("match_status", matched=matched, total=len(_MATCHES))
+        summary = _refresh_match_status(props)
         _log_print(f"[TextureAutoloader] Smart Match ({props.match_mode}): "
-                   f"{matched}/{len(_MATCHES)}")
+                   f"{matched}/{len(_MATCHES)}"
+                   + (f" — {len(summary['conflicts'])} conflict(s), "
+                      f"{len(summary['ambiguous'])} ambiguous, "
+                      f"{len(summary['unused_sets'])} set(s) unused"
+                      if summary["conflicts"] or summary["ambiguous"] else ""))
         return {'FINISHED'}
 
 
@@ -2037,6 +2381,8 @@ class TEXTUREAUTOLOADER_OT_remove_match(_TranslatedTooltip, Operator):
         global _MATCHES
         if 0 <= self.match_index < len(_MATCHES):
             _MATCHES.pop(self.match_index)
+            # sacar un objeto del batch puede resolver un conflicto
+            _refresh_match_status(context.scene.texture_autoloader)
         return {'FINISHED'}
 
 
@@ -2052,10 +2398,9 @@ class TEXTUREAUTOLOADER_OT_reassign_match(_TranslatedTooltip, Operator):
         global _MATCHES
         if 0 <= self.match_index < len(_MATCHES):
             config = _effective_config(context.scene.texture_autoloader)
-            m = _MATCHES[self.match_index]
-            new_base = self.tex_base or None
-            _MATCHES[self.match_index] = build_match_entry(
-                m["obj"], new_base, 1.0 if new_base else 0.0, _TEX_MAP, config, warn_fn=_warn)
+            reassign_match(_MATCHES, self.match_index, self.tex_base or None,
+                                _TEX_MAP, config, warn_fn=_warn)
+            _refresh_match_status(context.scene.texture_autoloader)
         return {'FINISHED'}
 
 
@@ -2286,7 +2631,13 @@ class TEXTUREAUTOLOADER_PT_main(Panel):
                 header = row.row(align=True)
                 obj_short = m["obj"]
                 tex_label = m["tex_base"] if m["tex_base"] else tr(L, "no_match")
-                header.label(text=f"{m['score']:.0%}  {obj_short} → {tex_label}")
+                warning = match_warning_tags(m, L)
+                header.alert = bool(m.get("conflict_with") or m.get("ambiguous"))
+                header.label(text=f"{m['score']:.0%}  {obj_short} → {tex_label}",
+                             icon='ERROR' if warning else 'NONE')
+                if warning:
+                    # el panel es angosto: el motivo va en su propia línea
+                    _wrapped_label(row, warning.strip())
                 reassign_op = header.operator(
                     TEXTUREAUTOLOADER_OT_open_reassign_menu.bl_idname, text="", icon='DOWNARROW_HLT')
                 reassign_op.match_index = idx
@@ -2308,6 +2659,16 @@ class TEXTUREAUTOLOADER_PT_main(Panel):
                     ch_row.label(text=os.path.basename(ch["file"]) + tag)
 
             box.label(text=props.match_status)
+
+            # Conflictos, ambiguos, sets sin usar y la asignación sugerida,
+            # el mismo bloque que después aparece en el reporte.
+            warnings = build_warning_block(_MATCHES, _TEX_MAP, L)
+            if warnings:
+                warn_box = box.box()
+                warn_box.alert = True
+                for line in warnings:
+                    if line:
+                        _wrapped_label(warn_box, line.strip())
 
         box.operator(TEXTUREAUTOLOADER_OT_apply_all.bl_idname,
                      text=tr(L, "btn_apply_all"), icon='PLAY')

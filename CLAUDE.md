@@ -31,6 +31,15 @@ Todo lo del roadmap original está implementado y publicado en `main`:
 - **UDIM**: funciona con tiles separados por punto (`Pared_BaseColor.1001.png`) y por
   guion bajo, verificado en Maya y Blender.
 - **Thumbnails: descartados** (complejidad de UI no justificada).
+- **Conflictos de matcheo** (`core.analyze_matches`, rama `feature/match-conflicts`):
+  avisa cuando dos objetos reclaman el mismo set, cuando el segundo candidato está
+  a menos de `ambiguity_margin`, qué sets quedaron sin usar, y propone una asignación
+  1 a 1 (greedy, nunca se aplica sola). Los sufijos de duplicado (`.001`, `_001`, `1`)
+  se normalizan antes de comparar y un nombre exacto sin el prefijo de estudio puntúa
+  1.0. Ojo: **el margen de ambigüedad depende del motor de fuzzy** — el par
+  `Text`/`Text.001` queda a 0.021 con difflib (Blender, Maya 2027) y a 0.061 con
+  rapidfuzz (Maya 2022), así que con el default 0.05 ahí sale sólo como conflicto.
+  Los tests leen el margen del motor en uso en vez de hardcodearlo.
 
 Lo que falta, por orden:
 1. **Probar Redshift y V-Ray en un Maya con esos renderers.** Están escritos con los
