@@ -1122,6 +1122,67 @@ QLabel#Footer {
 """
 
 
+def _run_dialog(dialog: "QtWidgets.QDialog") -> bool:
+    """exec() en PySide6, exec_() en PySide2 (Maya 2022-2024)."""
+    run = dialog.exec if hasattr(dialog, "exec") else dialog.exec_
+    return run() == QtWidgets.QDialog.Accepted
+
+
+class FilterPickDialog(QtWidgets.QDialog):
+    """Lista para elegir un item que se filtra escribiendo arriba (reemplaza
+    al combo de QInputDialog, que con muchos sets había que recorrer entero).
+    `pinned` queda siempre primero, sin filtrar (ej. "— Sin asignar —")."""
+
+    def __init__(self, parent, title: str, label: str, options: List[str],
+                 current: Optional[str] = None, pinned: Optional[str] = None,
+                 placeholder: str = ""):
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        self.setMinimumSize(380, 420)
+        self.options = list(options)
+        self.pinned = pinned
+        lay = QtWidgets.QVBoxLayout(self)
+        lay.addWidget(QtWidgets.QLabel(label))
+        self.edit_filter = QtWidgets.QLineEdit()
+        self.edit_filter.setPlaceholderText(placeholder)
+        self.edit_filter.setClearButtonEnabled(True)
+        lay.addWidget(self.edit_filter)
+        self.list_options = QtWidgets.QListWidget()
+        lay.addWidget(self.list_options, 1)
+        buttons = QtWidgets.QDialogButtonBox(
+            QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        lay.addWidget(buttons)
+        self.edit_filter.textChanged.connect(self._refill)
+        self.edit_filter.returnPressed.connect(self.accept)
+        self.list_options.itemDoubleClicked.connect(lambda _item: self.accept())
+        self._refill("")
+        if current is not None:
+            found = self.list_options.findItems(current, QtCore.Qt.MatchExactly)
+            if found:
+                self.list_options.setCurrentItem(found[0])
+        self.edit_filter.setFocus()
+
+    def _refill(self, text: str) -> None:
+        self.list_options.clear()
+        shown = core.filter_names(self.options, text)
+        if self.pinned is not None:
+            shown = [self.pinned] + [o for o in shown if o != self.pinned]
+        self.list_options.addItems(shown)
+        # Con un filtro escrito, Enter elige el primer resultado real; si no
+        # hay ninguno, no queda nada elegido (Enter no desasigna por accidente).
+        filtering = bool(text.strip()) and self.pinned is not None
+        if filtering:
+            self.list_options.setCurrentRow(1 if len(shown) > 1 else -1)
+        elif shown:
+            self.list_options.setCurrentRow(0)
+
+    def choice(self) -> Optional[str]:
+        item = self.list_options.currentItem()
+        return item.text() if item else None
+
+
 class TextureAutoloaderDialog(QtWidgets.QDialog):
 
     _instance: Optional["TextureAutoloaderDialog"] = None
@@ -1265,6 +1326,8 @@ class TextureAutoloaderDialog(QtWidgets.QDialog):
         self.btn_match.setText(self._t("btn_smart_match"))
         self.lbl_preview.setText(self._t("preview_label"))
         self.btn_remove.setText(self._t("btn_remove_selected"))
+        self.btn_add_map.setText(self._t("btn_add_map"))
+        self.btn_add_map.setToolTip(self._t("tip_add_channel"))
         self.btn_apply.setText(self._t("btn_apply_all"))
         self.lbl_footer.setText(self._t("footer"))
         self._refresh_match_status()
@@ -1531,6 +1594,11 @@ class TextureAutoloaderDialog(QtWidgets.QDialog):
 
         remove_row = QtWidgets.QHBoxLayout()
         remove_row.addStretch(1)
+        self.btn_add_map = QtWidgets.QPushButton()
+        self.btn_add_map.setObjectName("BtnBrowse")
+        self.btn_add_map.setCursor(QtCore.Qt.PointingHandCursor)
+        self.btn_add_map.clicked.connect(self._on_add_map)
+        remove_row.addWidget(self.btn_add_map)
         self.btn_remove = QtWidgets.QPushButton()
         self.btn_remove.setObjectName("BtnBrowse")
         self.btn_remove.setCursor(QtCore.Qt.PointingHandCursor)
@@ -1589,8 +1657,8 @@ class TextureAutoloaderDialog(QtWidgets.QDialog):
     def _make_channel_item(self, parent: QtWidgets.QTreeWidgetItem, match_idx: int,
                             map_id: str, ch: Dict[str, Any]) -> QtWidgets.QTreeWidgetItem:
         fname = os.path.basename(ch["file"])
-        tag = self._t("overridden_tag") if ch["overridden"] else (
-            self._t("udim_tag") if ch["is_udim"] else "")
+        tag_key = core.channel_tag_key(ch)
+        tag = self._t(tag_key) if tag_key else ""
         child = QtWidgets.QTreeWidgetItem([f"      {map_id:<12}  {fname}{tag}"])
         child.setData(0, QtCore.Qt.UserRole, (match_idx, map_id))
         child.setFlags(child.flags() | QtCore.Qt.ItemIsUserCheckable)
@@ -1815,16 +1883,51 @@ class TextureAutoloaderDialog(QtWidgets.QDialog):
         if suggested in self.tex_map:
             current = suggested
 
-        choice, ok = QtWidgets.QInputDialog.getItem(
-            self, self._t("dialog_reassign_title"),
-            f"{m['obj'].split('|')[-1]}:", options,
-            options.index(current), editable=False)
-        if not ok:
+        dialog = FilterPickDialog(
+            self, self._t("dialog_reassign_title"), f"{m['obj'].split('|')[-1]}:",
+            core.sets_for_reassign(m, self.tex_map, self._cfg()), current=current,
+            pinned=none_label, placeholder=self._t("filter_placeholder"))
+        if not _run_dialog(dialog) or not dialog.choice():
             return
+        choice = dialog.choice()
 
         new_base = None if choice == none_label else choice
         core.reassign_match(self.matches, match_idx, new_base, self.tex_map,
                             self._cfg(), warn_fn=_warn)
+        self._populate_tree()
+
+    def _selected_match_index(self) -> Optional[int]:
+        """El objeto de la fila seleccionada (o el dueño del canal seleccionado)."""
+        for item in self.tree_matches.selectedItems():
+            data = item.data(0, QtCore.Qt.UserRole)
+            idx = data[0] if isinstance(data, tuple) else data
+            if idx is not None:
+                return idx
+        return None
+
+    def _on_add_map(self) -> None:
+        match_idx = self._selected_match_index()
+        if match_idx is None:
+            _warn(self._t("msg_select_to_add_map"))
+            return
+        m = self.matches[match_idx]
+        new_file, _filter = QtWidgets.QFileDialog.getOpenFileName(
+            self, self._t("dialog_add_map_title", obj=m["obj"].split("|")[-1]),
+            self.folder or "",
+            "Images (*.png *.jpg *.jpeg *.tga *.exr *.tif *.tiff *.hdr *.bmp)")
+        if not new_file:
+            return
+        config = self._cfg()
+        if core.add_channel_to_match(m, new_file, config) is None:
+            # El nombre no dice qué mapa es: que lo elija el usuario.
+            types = [mt["id"] for mt in config["map_types"]]
+            dialog = FilterPickDialog(
+                self, self._t("dialog_add_map_title", obj=m["obj"].split("|")[-1]),
+                f"{os.path.basename(new_file)}\n{self._t('dialog_add_map_type')}", types,
+                placeholder=self._t("filter_placeholder"))
+            if not _run_dialog(dialog) or not dialog.choice():
+                return
+            core.add_channel_to_match(m, new_file, config, map_id=dialog.choice())
         self._populate_tree()
 
     def _on_edit_channel(self, match_idx: int, map_id: str) -> None:

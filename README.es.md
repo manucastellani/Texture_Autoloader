@@ -31,8 +31,11 @@ una carpeta, revisar los matches, click en Aplicar".
    todavía no tiene material propio). El matching es fuzzy (tolerante a
    typos/substrings) con un umbral de sensibilidad ajustable.
 3. **Preview** del match por objeto y por canal, antes de tocar la
-   escena — podés desactivar un canal que no querés, o reasignar a mano
-   un set de texturas o un archivo puntual. El preview además marca los
+   escena — podés desactivar un canal que no querés, reasignar a mano un
+   set de texturas (de una lista que se filtra escribiendo, con los sets
+   más parecidos arriba) o un archivo puntual, o agregar un mapa que el
+   escaneo no encontró (el botón `+` en Blender, `+ AGREGAR MAPA` en
+   Maya). El preview además marca los
    matches que probablemente estén mal (ver más abajo), así los resolvés
    antes de aplicar.
 4. **Aplica**: crea un shader nuevo por objeto y cablea baseColor,

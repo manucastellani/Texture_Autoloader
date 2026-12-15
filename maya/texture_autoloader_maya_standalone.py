@@ -93,10 +93,20 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "btn_smart_match": "◉  SMART MATCH",
         "preview_label": "PREVIEW  (double-click = reassign / replace)",
         "btn_remove_selected": "REMOVE SELECTED",
+        "btn_add_map": "+  ADD MAP",
+        "msg_select_to_add_map": "Select an object in the preview to add a map to it.",
         "btn_apply_all": "▶  APPLY TO ALL MATCHES",
         "no_match": "NO MATCH",
         "udim_tag": "  (UDIM)",
         "overridden_tag": "  (manually replaced)",
+        "added_tag": "  (added by hand)",
+        "map_type_auto": "Detect from the name",
+        "dialog_add_map_title": "Add map to {obj}",
+        "dialog_add_map_type": "Map type:",
+        "msg_unknown_map_type": (
+            "Couldn't tell which map {file} is from its name — pick the map type "
+            "and add it again."),
+        "filter_placeholder": "Type to filter...",
         "match_status": "{matched} / {total} objects matched",
         "msg_select_object": "Select an object first.",
         "msg_select_meshes": "Select one or more meshes first.",
@@ -169,6 +179,9 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
                             "anything in the scene",
         "tip_reassign_match": "Use this texture set for the object instead",
         "tip_open_reassign_menu": "Choose another texture set for this object",
+        "tip_add_channel": (
+            "Add a texture file to this object's maps (e.g. an AO the scan didn't "
+            "find). A map of the same type is replaced"),
         "tip_apply_all": "Wire a Principled BSDF for every matched object in the batch",
         "tip_show_report": "Show the ✔/✘ report of the last run",
         "tip_manual_apply": "Pick texture files by hand and apply them to the active object",
@@ -243,10 +256,20 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "btn_smart_match": "◉   SMART MATCH",
         "preview_label": "PREVIEW  (doble click = reasignar / reemplazar)",
         "btn_remove_selected": "QUITAR SELECCIONADOS",
+        "btn_add_map": "+  AGREGAR MAPA",
+        "msg_select_to_add_map": "Seleccioná un objeto del preview para agregarle un mapa.",
         "btn_apply_all": "▶  APLICAR A TODOS LOS MATCHES",
         "no_match": "SIN COINCIDENCIA",
         "udim_tag": "  (UDIM)",
         "overridden_tag": "  (reemplazado a mano)",
+        "added_tag": "  (agregado a mano)",
+        "map_type_auto": "Detectar por el nombre",
+        "dialog_add_map_title": "Agregar mapa a {obj}",
+        "dialog_add_map_type": "Tipo de mapa:",
+        "msg_unknown_map_type": (
+            "No se pudo saber qué mapa es {file} por el nombre — elegí el tipo de "
+            "mapa y volvé a agregarlo."),
+        "filter_placeholder": "Escribí para filtrar...",
         "match_status": "{matched} / {total} objetos emparejados",
         "msg_select_object": "Seleccioná un objeto primero.",
         "msg_select_meshes": "Seleccioná uno o más meshes primero.",
@@ -318,6 +341,9 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "tip_remove_match": "Quitar este objeto del batch, sin borrar nada de la escena",
         "tip_reassign_match": "Usar este set de texturas para el objeto",
         "tip_open_reassign_menu": "Elegir otro set de texturas para este objeto",
+        "tip_add_channel": (
+            "Sumar un archivo de textura a los mapas de este objeto (por ejemplo un AO "
+            "que el escaneo no encontró). Si ya hay uno del mismo tipo, lo reemplaza"),
         "tip_apply_all": "Cablear un Principled BSDF para cada objeto emparejado del batch",
         "tip_show_report": "Ver el reporte ✔/✘ de la última corrida",
         "tip_manual_apply": "Elegir archivos de textura a mano y aplicarlos al objeto activo",
@@ -1427,6 +1453,71 @@ def reassign_match(matches: List[Dict[str, Any]], index: int, tex_base: Optional
     matches[index] = entry
     analyze_matches(matches, tex_map, config)
     return entry
+
+
+def add_channel_to_match(match: Dict[str, Any], file_path: str, config: Dict[str, Any],
+                         map_id: Optional[str] = None) -> Optional[str]:
+    """Suma un archivo elegido a mano a los canales de un match del preview,
+    sin tocar los demás (un canal del mismo tipo se reemplaza). `map_id`
+    None = se deduce del nombre; devuelve el canal usado, o None si el
+    nombre no dice qué mapa es (la UI le pide al usuario que elija el tipo).
+
+    Un objeto que había quedado sin set toma el nombre base del archivo como
+    set, así el Auto-Loader lo aplica igual que a los demás."""
+    map_id = map_id or classify_map_type(file_path, config["map_types"])
+    if not map_id:
+        return None
+    match["channels"][map_id] = {
+        "enabled": True,
+        "file": file_path,
+        "is_udim": "<UDIM>" in file_path,
+        "overridden": True,
+        "added": True,
+        "ignored": [],
+    }
+    if not match.get("tex_base"):
+        match["tex_base"] = tex_base_name(os.path.basename(file_path),
+                                          config["suffix_strip_list"])
+    return map_id
+
+
+def channel_tag_key(channel: Dict[str, Any]) -> Optional[str]:
+    """Qué etiqueta lleva un canal en el preview: agregado a mano,
+    reemplazado a mano, UDIM o ninguna (clave de traducción o None)."""
+    if channel.get("added"):
+        return "added_tag"
+    if channel.get("overridden"):
+        return "overridden_tag"
+    if channel.get("is_udim"):
+        return "udim_tag"
+    return None
+
+
+def _filter_key(text: str) -> str:
+    return re.sub(r'[\s_\-.]+', '', text).lower()
+
+
+def filter_names(names: List[str], query: str) -> List[str]:
+    """Los nombres que contienen TODAS las palabras de `query`, sin importar
+    mayúsculas ni separadores: "termo cuer" encuentra "TermoMS_Cuerpo" y
+    "picotapa" encuentra "MAT_TermoMS_PicoTapa". Conserva el orden."""
+    words = [_filter_key(w) for w in query.split() if _filter_key(w)]
+    if not words:
+        return list(names)
+    return [n for n in names if all(w in _filter_key(n) for w in words)]
+
+
+def sets_for_reassign(match: Dict[str, Any], tex_map: Dict[str, List[str]],
+                      config: Dict[str, Any]) -> List[str]:
+    """Los sets del escaneo para el selector de reasignar, los más parecidos
+    al objeto primero (así lo probable queda arriba aunque haya cientos)."""
+    prefixes = config.get("mesh_prefixes") or ()
+    names = match.get("match_names") or [match["obj"]]
+    best: Dict[str, float] = {}
+    for name in names:
+        for tex_base, score in rank_candidates(name, list(tex_map), prefixes):
+            best[tex_base] = max(score, best.get(tex_base, 0.0))
+    return sorted(tex_map, key=lambda tb: (-best.get(tb, 0.0), tb.lower()))
 
 
 def analyze_matches(matches: List[Dict[str, Any]],
@@ -2734,6 +2825,67 @@ QLabel#Footer {
 """
 
 
+def _run_dialog(dialog: "QtWidgets.QDialog") -> bool:
+    """exec() en PySide6, exec_() en PySide2 (Maya 2022-2024)."""
+    run = dialog.exec if hasattr(dialog, "exec") else dialog.exec_
+    return run() == QtWidgets.QDialog.Accepted
+
+
+class FilterPickDialog(QtWidgets.QDialog):
+    """Lista para elegir un item que se filtra escribiendo arriba (reemplaza
+    al combo de QInputDialog, que con muchos sets había que recorrer entero).
+    `pinned` queda siempre primero, sin filtrar (ej. "— Sin asignar —")."""
+
+    def __init__(self, parent, title: str, label: str, options: List[str],
+                 current: Optional[str] = None, pinned: Optional[str] = None,
+                 placeholder: str = ""):
+        super().__init__(parent)
+        self.setWindowTitle(title)
+        self.setMinimumSize(380, 420)
+        self.options = list(options)
+        self.pinned = pinned
+        lay = QtWidgets.QVBoxLayout(self)
+        lay.addWidget(QtWidgets.QLabel(label))
+        self.edit_filter = QtWidgets.QLineEdit()
+        self.edit_filter.setPlaceholderText(placeholder)
+        self.edit_filter.setClearButtonEnabled(True)
+        lay.addWidget(self.edit_filter)
+        self.list_options = QtWidgets.QListWidget()
+        lay.addWidget(self.list_options, 1)
+        buttons = QtWidgets.QDialogButtonBox(
+            QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        lay.addWidget(buttons)
+        self.edit_filter.textChanged.connect(self._refill)
+        self.edit_filter.returnPressed.connect(self.accept)
+        self.list_options.itemDoubleClicked.connect(lambda _item: self.accept())
+        self._refill("")
+        if current is not None:
+            found = self.list_options.findItems(current, QtCore.Qt.MatchExactly)
+            if found:
+                self.list_options.setCurrentItem(found[0])
+        self.edit_filter.setFocus()
+
+    def _refill(self, text: str) -> None:
+        self.list_options.clear()
+        shown = filter_names(self.options, text)
+        if self.pinned is not None:
+            shown = [self.pinned] + [o for o in shown if o != self.pinned]
+        self.list_options.addItems(shown)
+        # Con un filtro escrito, Enter elige el primer resultado real; si no
+        # hay ninguno, no queda nada elegido (Enter no desasigna por accidente).
+        filtering = bool(text.strip()) and self.pinned is not None
+        if filtering:
+            self.list_options.setCurrentRow(1 if len(shown) > 1 else -1)
+        elif shown:
+            self.list_options.setCurrentRow(0)
+
+    def choice(self) -> Optional[str]:
+        item = self.list_options.currentItem()
+        return item.text() if item else None
+
+
 class TextureAutoloaderDialog(QtWidgets.QDialog):
 
     _instance: Optional["TextureAutoloaderDialog"] = None
@@ -2877,6 +3029,8 @@ class TextureAutoloaderDialog(QtWidgets.QDialog):
         self.btn_match.setText(self._t("btn_smart_match"))
         self.lbl_preview.setText(self._t("preview_label"))
         self.btn_remove.setText(self._t("btn_remove_selected"))
+        self.btn_add_map.setText(self._t("btn_add_map"))
+        self.btn_add_map.setToolTip(self._t("tip_add_channel"))
         self.btn_apply.setText(self._t("btn_apply_all"))
         self.lbl_footer.setText(self._t("footer"))
         self._refresh_match_status()
@@ -3143,6 +3297,11 @@ class TextureAutoloaderDialog(QtWidgets.QDialog):
 
         remove_row = QtWidgets.QHBoxLayout()
         remove_row.addStretch(1)
+        self.btn_add_map = QtWidgets.QPushButton()
+        self.btn_add_map.setObjectName("BtnBrowse")
+        self.btn_add_map.setCursor(QtCore.Qt.PointingHandCursor)
+        self.btn_add_map.clicked.connect(self._on_add_map)
+        remove_row.addWidget(self.btn_add_map)
         self.btn_remove = QtWidgets.QPushButton()
         self.btn_remove.setObjectName("BtnBrowse")
         self.btn_remove.setCursor(QtCore.Qt.PointingHandCursor)
@@ -3201,8 +3360,8 @@ class TextureAutoloaderDialog(QtWidgets.QDialog):
     def _make_channel_item(self, parent: QtWidgets.QTreeWidgetItem, match_idx: int,
                             map_id: str, ch: Dict[str, Any]) -> QtWidgets.QTreeWidgetItem:
         fname = os.path.basename(ch["file"])
-        tag = self._t("overridden_tag") if ch["overridden"] else (
-            self._t("udim_tag") if ch["is_udim"] else "")
+        tag_key = channel_tag_key(ch)
+        tag = self._t(tag_key) if tag_key else ""
         child = QtWidgets.QTreeWidgetItem([f"      {map_id:<12}  {fname}{tag}"])
         child.setData(0, QtCore.Qt.UserRole, (match_idx, map_id))
         child.setFlags(child.flags() | QtCore.Qt.ItemIsUserCheckable)
@@ -3427,16 +3586,51 @@ class TextureAutoloaderDialog(QtWidgets.QDialog):
         if suggested in self.tex_map:
             current = suggested
 
-        choice, ok = QtWidgets.QInputDialog.getItem(
-            self, self._t("dialog_reassign_title"),
-            f"{m['obj'].split('|')[-1]}:", options,
-            options.index(current), editable=False)
-        if not ok:
+        dialog = FilterPickDialog(
+            self, self._t("dialog_reassign_title"), f"{m['obj'].split('|')[-1]}:",
+            sets_for_reassign(m, self.tex_map, self._cfg()), current=current,
+            pinned=none_label, placeholder=self._t("filter_placeholder"))
+        if not _run_dialog(dialog) or not dialog.choice():
             return
+        choice = dialog.choice()
 
         new_base = None if choice == none_label else choice
         reassign_match(self.matches, match_idx, new_base, self.tex_map,
                             self._cfg(), warn_fn=_warn)
+        self._populate_tree()
+
+    def _selected_match_index(self) -> Optional[int]:
+        """El objeto de la fila seleccionada (o el dueño del canal seleccionado)."""
+        for item in self.tree_matches.selectedItems():
+            data = item.data(0, QtCore.Qt.UserRole)
+            idx = data[0] if isinstance(data, tuple) else data
+            if idx is not None:
+                return idx
+        return None
+
+    def _on_add_map(self) -> None:
+        match_idx = self._selected_match_index()
+        if match_idx is None:
+            _warn(self._t("msg_select_to_add_map"))
+            return
+        m = self.matches[match_idx]
+        new_file, _filter = QtWidgets.QFileDialog.getOpenFileName(
+            self, self._t("dialog_add_map_title", obj=m["obj"].split("|")[-1]),
+            self.folder or "",
+            "Images (*.png *.jpg *.jpeg *.tga *.exr *.tif *.tiff *.hdr *.bmp)")
+        if not new_file:
+            return
+        config = self._cfg()
+        if add_channel_to_match(m, new_file, config) is None:
+            # El nombre no dice qué mapa es: que lo elija el usuario.
+            types = [mt["id"] for mt in config["map_types"]]
+            dialog = FilterPickDialog(
+                self, self._t("dialog_add_map_title", obj=m["obj"].split("|")[-1]),
+                f"{os.path.basename(new_file)}\n{self._t('dialog_add_map_type')}", types,
+                placeholder=self._t("filter_placeholder"))
+            if not _run_dialog(dialog) or not dialog.choice():
+                return
+            add_channel_to_match(m, new_file, config, map_id=dialog.choice())
         self._populate_tree()
 
     def _on_edit_channel(self, match_idx: int, map_id: str) -> None:

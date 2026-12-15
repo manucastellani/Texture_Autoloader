@@ -29,8 +29,10 @@ click Apply."
    its own yet). Matching is fuzzy (typo/substring tolerant) with an
    adjustable sensitivity threshold.
 3. **Preview** the match per object, per channel, before touching the
-   scene — disable a channel you don't want, or manually reassign a
-   texture set or a single file. The preview also flags the matches that
+   scene — disable a channel you don't want, manually reassign a texture
+   set (from a list you filter by typing, most similar sets first) or a
+   single file, or add a map the scan didn't find (the `+` button in
+   Blender, `+ ADD MAP` in Maya). The preview also flags the matches that
    are probably wrong (see below), so you resolve them before applying.
 4. **Apply**: creates a new shader per object and wires baseColor,
    roughness, metallic, normal, emission, ambient occlusion (multiplied

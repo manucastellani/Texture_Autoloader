@@ -99,10 +99,20 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "btn_smart_match": "◉  SMART MATCH",
         "preview_label": "PREVIEW  (double-click = reassign / replace)",
         "btn_remove_selected": "REMOVE SELECTED",
+        "btn_add_map": "+  ADD MAP",
+        "msg_select_to_add_map": "Select an object in the preview to add a map to it.",
         "btn_apply_all": "▶  APPLY TO ALL MATCHES",
         "no_match": "NO MATCH",
         "udim_tag": "  (UDIM)",
         "overridden_tag": "  (manually replaced)",
+        "added_tag": "  (added by hand)",
+        "map_type_auto": "Detect from the name",
+        "dialog_add_map_title": "Add map to {obj}",
+        "dialog_add_map_type": "Map type:",
+        "msg_unknown_map_type": (
+            "Couldn't tell which map {file} is from its name — pick the map type "
+            "and add it again."),
+        "filter_placeholder": "Type to filter...",
         "match_status": "{matched} / {total} objects matched",
         "msg_select_object": "Select an object first.",
         "msg_select_meshes": "Select one or more meshes first.",
@@ -175,6 +185,9 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
                             "anything in the scene",
         "tip_reassign_match": "Use this texture set for the object instead",
         "tip_open_reassign_menu": "Choose another texture set for this object",
+        "tip_add_channel": (
+            "Add a texture file to this object's maps (e.g. an AO the scan didn't "
+            "find). A map of the same type is replaced"),
         "tip_apply_all": "Wire a Principled BSDF for every matched object in the batch",
         "tip_show_report": "Show the ✔/✘ report of the last run",
         "tip_manual_apply": "Pick texture files by hand and apply them to the active object",
@@ -249,10 +262,20 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "btn_smart_match": "◉   SMART MATCH",
         "preview_label": "PREVIEW  (doble click = reasignar / reemplazar)",
         "btn_remove_selected": "QUITAR SELECCIONADOS",
+        "btn_add_map": "+  AGREGAR MAPA",
+        "msg_select_to_add_map": "Seleccioná un objeto del preview para agregarle un mapa.",
         "btn_apply_all": "▶  APLICAR A TODOS LOS MATCHES",
         "no_match": "SIN COINCIDENCIA",
         "udim_tag": "  (UDIM)",
         "overridden_tag": "  (reemplazado a mano)",
+        "added_tag": "  (agregado a mano)",
+        "map_type_auto": "Detectar por el nombre",
+        "dialog_add_map_title": "Agregar mapa a {obj}",
+        "dialog_add_map_type": "Tipo de mapa:",
+        "msg_unknown_map_type": (
+            "No se pudo saber qué mapa es {file} por el nombre — elegí el tipo de "
+            "mapa y volvé a agregarlo."),
+        "filter_placeholder": "Escribí para filtrar...",
         "match_status": "{matched} / {total} objetos emparejados",
         "msg_select_object": "Seleccioná un objeto primero.",
         "msg_select_meshes": "Seleccioná uno o más meshes primero.",
@@ -324,6 +347,9 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "tip_remove_match": "Quitar este objeto del batch, sin borrar nada de la escena",
         "tip_reassign_match": "Usar este set de texturas para el objeto",
         "tip_open_reassign_menu": "Elegir otro set de texturas para este objeto",
+        "tip_add_channel": (
+            "Sumar un archivo de textura a los mapas de este objeto (por ejemplo un AO "
+            "que el escaneo no encontró). Si ya hay uno del mismo tipo, lo reemplaza"),
         "tip_apply_all": "Cablear un Principled BSDF para cada objeto emparejado del batch",
         "tip_show_report": "Ver el reporte ✔/✘ de la última corrida",
         "tip_manual_apply": "Elegir archivos de textura a mano y aplicarlos al objeto activo",
@@ -1433,6 +1459,71 @@ def reassign_match(matches: List[Dict[str, Any]], index: int, tex_base: Optional
     matches[index] = entry
     analyze_matches(matches, tex_map, config)
     return entry
+
+
+def add_channel_to_match(match: Dict[str, Any], file_path: str, config: Dict[str, Any],
+                         map_id: Optional[str] = None) -> Optional[str]:
+    """Suma un archivo elegido a mano a los canales de un match del preview,
+    sin tocar los demás (un canal del mismo tipo se reemplaza). `map_id`
+    None = se deduce del nombre; devuelve el canal usado, o None si el
+    nombre no dice qué mapa es (la UI le pide al usuario que elija el tipo).
+
+    Un objeto que había quedado sin set toma el nombre base del archivo como
+    set, así el Auto-Loader lo aplica igual que a los demás."""
+    map_id = map_id or classify_map_type(file_path, config["map_types"])
+    if not map_id:
+        return None
+    match["channels"][map_id] = {
+        "enabled": True,
+        "file": file_path,
+        "is_udim": "<UDIM>" in file_path,
+        "overridden": True,
+        "added": True,
+        "ignored": [],
+    }
+    if not match.get("tex_base"):
+        match["tex_base"] = tex_base_name(os.path.basename(file_path),
+                                          config["suffix_strip_list"])
+    return map_id
+
+
+def channel_tag_key(channel: Dict[str, Any]) -> Optional[str]:
+    """Qué etiqueta lleva un canal en el preview: agregado a mano,
+    reemplazado a mano, UDIM o ninguna (clave de traducción o None)."""
+    if channel.get("added"):
+        return "added_tag"
+    if channel.get("overridden"):
+        return "overridden_tag"
+    if channel.get("is_udim"):
+        return "udim_tag"
+    return None
+
+
+def _filter_key(text: str) -> str:
+    return re.sub(r'[\s_\-.]+', '', text).lower()
+
+
+def filter_names(names: List[str], query: str) -> List[str]:
+    """Los nombres que contienen TODAS las palabras de `query`, sin importar
+    mayúsculas ni separadores: "termo cuer" encuentra "TermoMS_Cuerpo" y
+    "picotapa" encuentra "MAT_TermoMS_PicoTapa". Conserva el orden."""
+    words = [_filter_key(w) for w in query.split() if _filter_key(w)]
+    if not words:
+        return list(names)
+    return [n for n in names if all(w in _filter_key(n) for w in words)]
+
+
+def sets_for_reassign(match: Dict[str, Any], tex_map: Dict[str, List[str]],
+                      config: Dict[str, Any]) -> List[str]:
+    """Los sets del escaneo para el selector de reasignar, los más parecidos
+    al objeto primero (así lo probable queda arriba aunque haya cientos)."""
+    prefixes = config.get("mesh_prefixes") or ()
+    names = match.get("match_names") or [match["obj"]]
+    best: Dict[str, float] = {}
+    for name in names:
+        for tex_base, score in rank_candidates(name, list(tex_map), prefixes):
+            best[tex_base] = max(score, best.get(tex_base, 0.0))
+    return sorted(tex_map, key=lambda tb: (-best.get(tb, 0.0), tb.lower()))
 
 
 def analyze_matches(matches: List[Dict[str, Any]],

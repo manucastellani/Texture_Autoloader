@@ -932,33 +932,100 @@ class TEXTUREAUTOLOADER_OT_reassign_match(_TranslatedTooltip, Operator):
         return {'FINISHED'}
 
 
-class TEXTUREAUTOLOADER_MT_reassign(Menu):
-    bl_idname = "TEXTUREAUTOLOADER_MT_reassign"
-    bl_label = "Reassign"
+# Blender necesita que los strings de un EnumProperty dinámico sigan vivos
+# después de devolverlos (ver _NAMING_PRESET_ITEMS).
+_REASSIGN_ITEMS: List[Tuple[str, str, str]] = []
+_NONE_SET = "__TAL_NONE__"
 
-    def draw(self, context):
-        layout = self.layout
-        match_index = context.window_manager.texture_autoloader_reassign_index
-        op = layout.operator(TEXTUREAUTOLOADER_OT_reassign_match.bl_idname,
-                              text=_t("dialog_reassign_none"))
-        op.match_index = match_index
-        op.tex_base = ""
-        for tex_base in _TEX_MAP.keys():
-            op = layout.operator(TEXTUREAUTOLOADER_OT_reassign_match.bl_idname, text=tex_base)
-            op.match_index = match_index
-            op.tex_base = tex_base
+
+def _reassign_items(self, context):
+    """Los sets del escaneo, los más parecidos al objeto primero, para el
+    buscador del selector (se filtran escribiendo)."""
+    global _REASSIGN_ITEMS
+    index = context.window_manager.texture_autoloader_reassign_index if context else -1
+    items = [(_NONE_SET, _t("dialog_reassign_none"), "")]
+    if 0 <= index < len(_MATCHES):
+        config = _effective_config(context.scene.texture_autoloader)
+        ordered = core.sets_for_reassign(_MATCHES[index], _TEX_MAP, config)
+    else:
+        ordered = list(_TEX_MAP)
+    items += [(name, name, "") for name in ordered]
+    _REASSIGN_ITEMS = items
+    return _REASSIGN_ITEMS
 
 
 class TEXTUREAUTOLOADER_OT_open_reassign_menu(_TranslatedTooltip, Operator):
+    """Abre un buscador con los sets del escaneo: se escribe para filtrar
+    (como el buscador de F3), en vez de recorrer una lista que con muchos
+    sets no entra en la pantalla."""
     bl_idname = "texture_autoloader.open_reassign_menu"
     bl_label = "Reassign"
     bl_description = "Choose another texture set for this object"
+    bl_property = "tex_set"
     tooltip_key = "tip_open_reassign_menu"
     match_index: IntProperty()
+    tex_set: EnumProperty(name="Texture set", items=_reassign_items)
+
+    def invoke(self, context, event):
+        context.window_manager.texture_autoloader_reassign_index = self.match_index
+        context.window_manager.invoke_search_popup(self)
+        return {'RUNNING_MODAL'}
 
     def execute(self, context):
-        context.window_manager.texture_autoloader_reassign_index = self.match_index
-        bpy.ops.wm.call_menu(name=TEXTUREAUTOLOADER_MT_reassign.bl_idname)
+        tex_base = "" if self.tex_set == _NONE_SET else self.tex_set
+        return bpy.ops.texture_autoloader.reassign_match(
+            match_index=self.match_index, tex_base=tex_base)
+
+
+_MAP_TYPE_ITEMS: List[Tuple[str, str, str]] = []
+
+
+def _map_type_items(self, context):
+    """"Detectar por el nombre" + los tipos de mapa del preset en uso, para
+    cuando el nombre del archivo no dice qué mapa es."""
+    global _MAP_TYPE_ITEMS
+    map_types = (_effective_config(context.scene.texture_autoloader)["map_types"]
+                 if context and context.scene else _config()["map_types"])
+    _MAP_TYPE_ITEMS = [("AUTO", _t("map_type_auto"), "")] + [
+        (mt["id"], mt["id"], "") for mt in map_types]
+    return _MAP_TYPE_ITEMS
+
+
+class TEXTUREAUTOLOADER_OT_add_channel(_TranslatedTooltip, Operator):
+    """Suma un archivo a los mapas de un objeto del preview (por ejemplo un
+    AO que el escaneo no encontró) sin tocar los demás."""
+    bl_idname = "texture_autoloader.add_channel"
+    bl_label = "Add map"
+    bl_description = "Add a texture file to this object's maps"
+    tooltip_key = "tip_add_channel"
+    match_index: IntProperty()
+    map_type: EnumProperty(name="Map type", items=_map_type_items)
+    filepath: StringProperty(subtype='FILE_PATH')
+    filter_glob: StringProperty(
+        default="*.png;*.jpg;*.jpeg;*.tga;*.exr;*.tif;*.tiff;*.hdr;*.bmp", options={'HIDDEN'})
+
+    def invoke(self, context, event):
+        if not 0 <= self.match_index < len(_MATCHES):
+            return {'CANCELLED'}
+        props = context.scene.texture_autoloader
+        if props.folder:
+            self.filepath = os.path.join(bpy.path.abspath(props.folder), "")
+        context.window_manager.fileselect_add(self)
+        return {'RUNNING_MODAL'}
+
+    def execute(self, context):
+        if not 0 <= self.match_index < len(_MATCHES) or not os.path.isfile(self.filepath):
+            return {'CANCELLED'}
+        props = context.scene.texture_autoloader
+        config = _effective_config(props)
+        map_id = None if self.map_type == "AUTO" else self.map_type
+        added = core.add_channel_to_match(_MATCHES[self.match_index], self.filepath,
+                                          config, map_id=map_id)
+        if added is None:
+            self.report({'WARNING'}, _t("msg_unknown_map_type",
+                                        file=os.path.basename(self.filepath)))
+            return {'CANCELLED'}
+        _refresh_match_status(props)
         return {'FINISHED'}
 
 
@@ -1183,6 +1250,9 @@ class TEXTUREAUTOLOADER_PT_main(Panel):
                 reassign_op = header.operator(
                     TEXTUREAUTOLOADER_OT_open_reassign_menu.bl_idname, text="", icon='DOWNARROW_HLT')
                 reassign_op.match_index = idx
+                add_op = header.operator(
+                    TEXTUREAUTOLOADER_OT_add_channel.bl_idname, text="", icon='ADD')
+                add_op.match_index = idx
                 remove_op = header.operator(
                     TEXTUREAUTOLOADER_OT_remove_match.bl_idname, text="", icon='X')
                 remove_op.match_index = idx
@@ -1196,8 +1266,8 @@ class TEXTUREAUTOLOADER_PT_main(Panel):
                     )
                     toggle_op.match_index = idx
                     toggle_op.map_id = map_id
-                    tag = core.tr(L, "overridden_tag") if ch["overridden"] else (
-                        core.tr(L, "udim_tag") if ch["is_udim"] else "")
+                    tag_key = core.channel_tag_key(ch)
+                    tag = core.tr(L, tag_key) if tag_key else ""
                     ch_row.label(text=os.path.basename(ch["file"]) + tag)
 
             box.label(text=props.match_status)
@@ -1240,8 +1310,8 @@ _CLASSES = (
     TEXTUREAUTOLOADER_OT_toggle_channel,
     TEXTUREAUTOLOADER_OT_remove_match,
     TEXTUREAUTOLOADER_OT_reassign_match,
-    TEXTUREAUTOLOADER_MT_reassign,
     TEXTUREAUTOLOADER_OT_open_reassign_menu,
+    TEXTUREAUTOLOADER_OT_add_channel,
     TEXTUREAUTOLOADER_OT_apply_all,
     TEXTUREAUTOLOADER_OT_show_report,
     TEXTUREAUTOLOADER_OT_manual_apply,

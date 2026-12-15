@@ -213,6 +213,9 @@ def run(tmp):
     # ── Manual mode adds to the material instead of replacing it
     _check_manual_add(addon, tmp, props)
 
+    # ── Preview: add a map, and the searchable reassign list ───
+    _check_preview_editing(addon, tmp, props)
+
     # ── Matching conflicts, in the real panel ───────────────────
     #  Rescans a different folder, so it goes last.
     _check_conflicts(addon, tmp, props)
@@ -310,6 +313,65 @@ def _check_manual_add(addon, tmp, props):
         directory=extra, files=[{"name": "Termo_Cuerpo_AO.png"}])
     check(wired_files() == ["Termo_Cuerpo_AO.png"],
           "with the option off, the material is rebuilt with just the picked files")
+
+
+def _check_preview_editing(addon, tmp, props):
+    """In the Auto-Loader preview, before applying: add a map the scan didn't
+    find (the "+" button), and reassign from a list you can type to filter."""
+    tex = os.path.join(tmp, "textures_preview")
+    os.makedirs(tex)
+    for name in ("Termo_Tapa_BaseColor", "Termo_Tapa_Normal", "Termo_Asa_BaseColor"):
+        write_png(os.path.join(tex, name + ".png"))
+    loose = os.path.join(tmp, "loose")
+    os.makedirs(loose)
+    write_png(os.path.join(loose, "Termo_Tapa_AO.png"))
+    write_png(os.path.join(loose, "scan_final.png"))
+    tapa = make_mesh("SM_Termo_Tapa")
+    select_only([tapa])
+    props.match_mode = "object_name"
+    props.folder = tex
+    bpy.ops.texture_autoloader.scan_folder()
+    bpy.ops.texture_autoloader.smart_match()
+    index = next(i for i, m in enumerate(addon._MATCHES) if m["obj"] == "SM_Termo_Tapa")
+
+    bpy.ops.texture_autoloader.add_channel(
+        match_index=index, filepath=os.path.join(loose, "Termo_Tapa_AO.png"), map_type="AUTO")
+    channels = addon._MATCHES[index]["channels"]
+    check(set(channels) == {"baseColor", "normal", "ao"} and channels["ao"].get("added"),
+          "the + button adds the AO next to the scanned maps (%s)" % sorted(channels))
+
+    result = bpy.ops.texture_autoloader.add_channel(
+        match_index=index, filepath=os.path.join(loose, "scan_final.png"), map_type="AUTO")
+    check(result == {'CANCELLED'} and "displacement" not in channels,
+          "a file whose name says nothing is refused until a map type is picked")
+    bpy.ops.texture_autoloader.add_channel(
+        match_index=index, filepath=os.path.join(loose, "scan_final.png"),
+        map_type="displacement")
+    check("displacement" in channels, "...and accepted with the type picked by hand")
+    channels["displacement"]["enabled"] = False
+
+    bpy.ops.texture_autoloader.apply_all()
+    mat = material_of(tapa)
+    images = sorted(os.path.basename(n.image.filepath) for n in mat.node_tree.nodes
+                    if n.type == "TEX_IMAGE" and n.image) if mat else []
+    check("Termo_Tapa_AO.png" in images and "Termo_Tapa_BaseColor.png" in images,
+          "applying wires the added AO together with the scanned maps (%s)" % images)
+
+    # The reassign list: most similar set first, then filtered by typing in
+    # Blender's own search popup (the popup itself needs a UI; its items and
+    # the execute path don't).
+    bpy.context.window_manager.texture_autoloader_reassign_index = index
+    op_cls = addon.TEXTUREAUTOLOADER_OT_open_reassign_menu
+    items = addon._reassign_items(None, bpy.context)
+    ids = [i[0] for i in items]
+    check(ids[0] == addon._NONE_SET and ids[1] == "Termo_Tapa",
+          "the reassign list starts with 'unassigned' and the most similar set (%s)" % ids[:3])
+    check(op_cls.bl_property == "tex_set",
+          "the reassign list opens as a search popup (type to filter)")
+    bpy.ops.texture_autoloader.open_reassign_menu('EXEC_DEFAULT', match_index=index,
+                                                   tex_set="Termo_Asa")
+    check(addon._MATCHES[index]["tex_base"] == "Termo_Asa",
+          "picking a set from the search popup reassigns the object")
 
 
 def _check_conflicts(addon, tmp, props):
