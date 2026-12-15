@@ -558,7 +558,34 @@ def deep_merge_defaults(loaded: Dict[str, Any], defaults: Dict[str, Any]) -> Dic
     (a partial or old-version config never breaks the tool)."""
     merged = dict(defaults)
     merged.update({k: v for k, v in loaded.items() if k in defaults})
-    return merged
+    return add_new_builtin_map_types(merged, defaults)
+
+
+def add_new_builtin_map_types(config: Dict[str, Any],
+                              defaults: Dict[str, Any]) -> Dict[str, Any]:
+    """The config file is written once, with the map types of the version
+    that created it, so a map type added later ("orm") never reached
+    existing users: their file listed the old ones and won. Built-in types
+    the file doesn't mention are inserted at their default position (order
+    matters: "orm" has to come before "ao"), and their suffixes join the
+    strip list. Types the file does list are left exactly as written."""
+    user_types = config.get("map_types")
+    default_types = defaults.get("map_types") or []
+    if not isinstance(user_types, list) or user_types is default_types:
+        return config
+    known = {mt.get("id") for mt in user_types if isinstance(mt, dict)}
+    missing = [(i, mt) for i, mt in enumerate(default_types) if mt["id"] not in known]
+    if not missing:
+        return config
+    upgraded = list(user_types)
+    for index, mt in missing:
+        upgraded.insert(min(index, len(upgraded)), dict(mt))
+    config = dict(config, map_types=upgraded)
+    strip = config.get("suffix_strip_list")
+    if isinstance(strip, list):
+        extra = [t for t in defaults.get("suffix_strip_list", []) if t not in strip]
+        config["suffix_strip_list"] = strip + extra
+    return config
 
 
 def load_config(app_dir: str, warn_fn: Optional[Callable[[str], None]] = None,

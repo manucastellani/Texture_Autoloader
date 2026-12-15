@@ -106,3 +106,36 @@ def test_superseded_packed_map_is_an_intentional_skip(core_module):
     report = core_module.build_report([entry], "en")
     assert "– Rock_ORM.png → orm" in report
     assert "0 ✘" in report and "1 –" in report
+
+
+def test_a_config_file_from_before_orm_gets_it(core_module, app_dir):
+    """The config file is written once; an old one listed the old map types
+    and the ORM kept being classified as AO for anyone already installed."""
+    import json, os
+    old = dict(core_module.DEFAULT_CONFIG)
+    old["map_types"] = [mt for mt in old["map_types"] if mt["id"] != "orm"]
+    old["suffix_strip_list"] = [t for t in old["suffix_strip_list"]
+                                if t not in ("occlusionroughnessmetallic", "orm", "arm")]
+    old.pop("normal_format")
+    with open(os.path.join(app_dir, core_module.CONFIG_FILENAME), "w") as f:
+        json.dump(old, f)
+    config = core_module.load_config(app_dir)
+    ids = [mt["id"] for mt in config["map_types"]]
+    assert ids.index("orm") < ids.index("ao")
+    assert "occlusionroughnessmetallic" in config["suffix_strip_list"]
+    assert config["normal_format"] == "auto"
+    assert _classify(core_module, "Termo_Cuerpo_OcclusionRoughnessMetallic.png",
+                     config) == "orm"
+
+
+def test_customized_map_types_are_kept_as_written(core_module, app_dir):
+    import json, os
+    custom = dict(core_module.DEFAULT_CONFIG)
+    custom["map_types"] = [dict(mt, match=mt["match"] + ["_bc"]) if mt["id"] == "baseColor"
+                           else mt for mt in custom["map_types"] if mt["id"] != "orm"]
+    with open(os.path.join(app_dir, core_module.CONFIG_FILENAME), "w") as f:
+        json.dump(custom, f)
+    config = core_module.load_config(app_dir)
+    base = next(mt for mt in config["map_types"] if mt["id"] == "baseColor")
+    assert "_bc" in base["match"]
+    assert sum(1 for mt in config["map_types"] if mt["id"] == "orm") == 1
