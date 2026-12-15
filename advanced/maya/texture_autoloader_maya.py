@@ -508,6 +508,71 @@ def _wire_channel(engine: str, map_id: str, file_node: str, mat_name: str, sg_na
     return None
 
 
+def _wire_packed(mt: Dict[str, Any], representative: str, is_udim: bool,
+                 resolved: Dict[str, Tuple[str, bool]], template: Dict[str, Any],
+                 mat_name: str, created_nodes: Dict[str, str],
+                 result: Dict[str, Any]) -> None:
+    """ORM empaquetado: un solo nodo file, y cada canal de color (R = AO,
+    G = roughness, B = metallic) a su atributo del shader. Un canal cuyo
+    mapa dedicado también está en el set se deja a ese mapa
+    (core.packed_targets). El AO queda en created_nodes como
+    "<file>.outColorR" para el multiplicador de más abajo."""
+    map_id = mt["id"]
+    targets = core.packed_targets(map_id, {mid: fp for mid, (fp, _u) in resolved.items()
+                                           if mid != map_id})
+    if not targets:
+        result["skipped"][map_id] = {"reason": "packed_superseded"}
+        return
+    try:
+        stem = os.path.splitext(os.path.basename(representative))[0]
+        fn = create_texture_node(representative, f"{stem}_{map_id}")
+        if is_udim:
+            try:
+                cmds.setAttr(f"{fn}.uvTilingMode", 3)  # UDIM (Mari)
+            except Exception:
+                pass
+        apply_color_space(fn, mt["color_space"], is_raw=mt["raw"])
+        for channel, target in targets:
+            if target == "ao":
+                created_nodes["ao"] = f"{fn}.outColor{channel}"
+                continue
+            spec = template["channels"].get(target) or {}
+            attr = spec.get("attr")
+            if attr and _has_attr(mat_name, attr):
+                _set_attrs(mat_name, spec.get("set", {}))
+                cmds.connectAttr(f"{fn}.outColor{channel}", f"{mat_name}.{attr}", force=True)
+        result["wired"][map_id] = representative
+    except Exception as e:
+        _warn(f"Error procesando mapa '{map_id}': {e}")
+        result["failed"][map_id] = str(e)
+
+
+# Atributos que invierten el verde de un normal map en el nodo intermedio de
+# cada motor. Solo se setean si existen (_set_attrs), así que un nombre que
+# no exista en tu versión del renderer termina en el aviso de abajo.
+_FLIP_GREEN_ATTRS = {"bump2d": "aiFlipG", "RedshiftBumpMap": "flipY"}
+
+
+def _flip_normal_green(template: Dict[str, Any], mat_name: str, obj: str) -> None:
+    """Normal DirectX (Y-) en un DCC OpenGL: invierte el verde en el nodo
+    que lee el normal. Si el motor no tiene cómo, avisa en vez de dejar el
+    relieve al revés en silencio."""
+    spec = template["channels"].get("normal", {})
+    helper_type = spec.get("node")
+    flip_attr = _FLIP_GREEN_ATTRS.get(helper_type or "")
+    helpers: List[str] = []
+    if spec.get("attr") and _has_attr(mat_name, spec["attr"]):
+        helpers = cmds.listConnections(f"{mat_name}.{spec['attr']}", source=True,
+                                       destination=False) or []
+    for helper in helpers:
+        if flip_attr and _has_attr(helper, flip_attr):
+            cmds.setAttr(f"{helper}.{flip_attr}", 1)
+            return
+    _warn(f"[TextureAutoloader] {obj.split('|')[-1]}: the normal map looks DirectX "
+          f"(Unreal-style export) and {template['shader']} has no green-flip option "
+          f"here — set normal_format to 'opengl' or re-export the normal as OpenGL.")
+
+
 def get_selected_mesh() -> Optional[str]:
     selection = cmds.ls(selection=True)
     if not selection:
@@ -614,6 +679,11 @@ def process_textures(file_paths: Optional[List[str]], selected_obj: str,
             result["skipped"]["displacement"] = {"reason": "displacement_off"}
             continue
 
+        if mt["id"] in core.PACKED_LAYOUTS:
+            _wire_packed(mt, representative, is_udim, resolved, template, mat_name,
+                         created_nodes, result)
+            continue
+
         if mt["id"] != "ao" and mt["id"] not in template["channels"]:
             # Un map type agregado a mano en el config (algo que el README
             # invita a hacer) para el que este motor no tiene regla: se
@@ -646,7 +716,12 @@ def process_textures(file_paths: Optional[List[str]], selected_obj: str,
             _warn(f"Error procesando mapa '{mt['id']}': {e}")
             result["failed"][mt["id"]] = str(e)
 
-    # Post-proceso: AO × BaseColor (multiplyDivide: lo entienden los tres motores)
+    if "normal" in result["wired"] and core.normal_is_directx(
+            resolved["normal"][0], {mid: fp for mid, (fp, _u) in resolved.items()}, config):
+        _flip_normal_green(template, mat_name, selected_obj)
+
+    # Post-proceso: AO × BaseColor (multiplyDivide: lo entienden los tres motores).
+    # El AO puede venir de su propio mapa (outColor) o del R de un ORM.
     if "ao" in created_nodes:
         target = template["channels"]["ao"]["multiply_into"]
         base_attr = template["channels"][target]["attr"]
@@ -662,9 +737,14 @@ def process_textures(file_paths: Optional[List[str]], selected_obj: str,
                 cmds.setAttr(f"{mult}.input1X", 1.0)
                 cmds.setAttr(f"{mult}.input1Y", 1.0)
                 cmds.setAttr(f"{mult}.input1Z", 1.0)
-            cmds.connectAttr(f"{ao_node}.outColor", f"{mult}.input2", force=True)
+            if ao_node.endswith(".outColorR"):
+                for axis in "XYZ":
+                    cmds.connectAttr(ao_node, f"{mult}.input2{axis}", force=True)
+            else:
+                cmds.connectAttr(f"{ao_node}.outColor", f"{mult}.input2", force=True)
             cmds.connectAttr(f"{mult}.output", f"{mat_name}.{base_attr}", force=True)
-            result["wired"]["ao"] = resolved["ao"][0]
+            if "ao" in resolved:   # un AO sacado del ORM ya figura como "orm"
+                result["wired"]["ao"] = resolved["ao"][0]
         except Exception as e:
             _warn(f"Error configurando multiplicador de AO: {e}")
             result["failed"]["ao"] = str(e)

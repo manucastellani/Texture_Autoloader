@@ -81,3 +81,32 @@ def test_the_window_fits_on_a_1080p_screen(ta):
     dialog = ta.TextureAutoloaderDialog
     assert dialog.MINIMUM_HEIGHT <= 1032
     assert dialog.PREFERRED_HEIGHT >= dialog.MINIMUM_HEIGHT
+
+
+def test_packed_orm_drives_roughness_metallic_and_ao(ta):
+    import maya.cmds as cmds
+    cmds.reset()
+    result = ta.process_textures(
+        None, "SM_Cuerpo", mat_basename="Cuerpo", config=ta.MAYA_DEFAULT_CONFIG,
+        channel_files={"baseColor": "/tex/Cuerpo_BaseColor.png",
+                       "orm": "/tex/Cuerpo_OcclusionRoughnessMetallic.png"},
+        engine="arnold")
+    rough = _sources(cmds, "M_Cuerpo_MAT.specularRoughness")
+    metal = _sources(cmds, "M_Cuerpo_MAT.metalness")
+    assert len(rough) == 1 and rough[0].endswith(".outColorG")
+    assert len(metal) == 1 and metal[0].endswith(".outColorB")
+    ao_inputs = [src for src, dst in cmds._connections if ".input2" in dst]
+    assert ao_inputs and all(src.endswith(".outColorR") for src in ao_inputs)
+    assert "orm" in result["wired"] and "ao" not in result["wired"]
+
+
+def test_dedicated_roughness_beats_the_packed_one(ta):
+    import maya.cmds as cmds
+    cmds.reset()
+    ta.process_textures(
+        None, "SM_Cuerpo", mat_basename="Cuerpo", config=ta.MAYA_DEFAULT_CONFIG,
+        channel_files={"roughness": "/tex/Cuerpo_Roughness.png",
+                       "orm": "/tex/Cuerpo_ORM.png"},
+        engine="arnold")
+    rough = _sources(cmds, "M_Cuerpo_MAT.specularRoughness")
+    assert len(rough) == 1 and not rough[0].endswith(".outColorG")

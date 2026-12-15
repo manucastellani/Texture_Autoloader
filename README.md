@@ -34,7 +34,11 @@ click Apply."
    are probably wrong (see below), so you resolve them before applying.
 4. **Apply**: creates a new shader per object and wires baseColor,
    roughness, metallic, normal, emission, ambient occlusion (multiplied
-   into base color), opacity, and — opt-in only — displacement.
+   into base color), opacity, and — opt-in only — displacement. Packed
+   AO/Roughness/Metallic maps (`_OcclusionRoughnessMetallic`, `_ORM`,
+   `_ARM`, as in Substance's "Unreal Engine 4 (Packed)" preset) are split
+   by channel in Maya and Blender, and a DirectX normal gets its green
+   channel flipped (see `normal_format`).
 5. **Report** what happened, per file: `✔` wired, `✘` no match / no input
    for that channel / error, `–` deliberately skipped (channel turned
    off, displacement opt-in, a duplicate of a map already used), plus the
@@ -236,6 +240,7 @@ running script, pre-filled with sensible defaults. Key options:
 | `suggest_conflict_resolution` | Propose a one-to-one assignment when objects collide (default `true`; it is only ever a suggestion) |
 | `enable_udim_detection` | Turn off if your naming convention triggers UDIM false positives |
 | `enable_displacement_wiring` | Off by default — see above |
+| `normal_format` | `"auto"` (default), `"opengl"` or `"directx"`. Auto reads `Normal_DirectX` / `Normal_OpenGL` / `_DX` / `_GL` from the name and otherwise assumes DirectX for a set with a packed ORM map |
 | `language` | `"en"` or `"es"` — default UI language |
 | `suffix_strip_list` / `map_types` | The map-type vocabulary (baseColor, roughness, ...) — extend if your Substance export preset uses different suffixes |
 

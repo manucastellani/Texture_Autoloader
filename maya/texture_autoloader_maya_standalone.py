@@ -136,6 +136,8 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "report_reason_udim_unsupported": "UDIM isn't supported here yet",
         "report_reason_not_wired": "not wired",
         "report_reason_duplicate": "ignored, another {map_id} file is used",
+        "report_reason_packed_superseded": (
+            "ignored, the set has its own AO / roughness / metallic maps"),
         "report_reason_unknown": "not used",
         "report_status_cancelled": "not applied (batch cancelled)",
         "report_status_no_channels": "not applied (all channels disabled)",
@@ -278,6 +280,8 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "report_reason_udim_unsupported": "UDIM todavía no está soportado acá",
         "report_reason_not_wired": "no se cableó",
         "report_reason_duplicate": "ignorado, se usa otro archivo de {map_id}",
+        "report_reason_packed_superseded": (
+            "ignorado, el set ya tiene sus propios mapas de AO / roughness / metallic"),
         "report_reason_unknown": "no se usó",
         "report_status_cancelled": "no se aplicó (se canceló el batch)",
         "report_status_no_channels": "no se aplicó (todos los canales desactivados)",
@@ -423,6 +427,14 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     # and reported, but not wired, until this is turned on deliberately
     # and the scale is tuned by hand on the generated displacement node.
     "enable_displacement_wiring": False,
+    # Green channel convention of the normal maps: "opengl" (Blender, Maya),
+    # "directx" (Unreal, Substance's "Unreal Engine 4 (Packed)" preset) or
+    # "auto". Auto reads it from the file name (Normal_DirectX / Normal_OpenGL,
+    # _DX / _GL) and, when the name doesn't say, assumes DirectX for a set
+    # that also has a packed ORM map — that combination is what Unreal-style
+    # exports produce. The front-ends flip the green channel when the
+    # convention doesn't match the DCC's.
+    "normal_format": "auto",
     # Broad list used ONLY to strip the map-type suffix from the asset
     # name when grouping files in scan_texture_folder.
     "suffix_strip_list": [
@@ -431,6 +443,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "roughness", "rough", "rgh",
         "metallic", "metalness", "metal", "met",
         "ambientocclusion", "ambient_occlusion", "mixed_ao", "occlusion", "occ", "ao",
+        "occlusionroughnessmetallic", "orm", "arm",
         "emissive", "emission", "emit",
         "height", "disp", "displacement",
         "opacity", "alpha", "mask",
@@ -439,6 +452,15 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     # matches a file claims it. "raw" = True forces a non-color-managed
     # (linear/raw) colorspace for that map.
     "map_types": [
+        # Packed AO / Roughness / Metallic in R / G / B (Substance's "Unreal
+        # Engine 4 (Packed)" preset, glTF, Poly Haven's ARM). First in the
+        # list and matched only as a SUFFIX: the name "...OcclusionRoughness
+        # Metallic" contains "_occlusion", so the AO rule below would claim
+        # it otherwise, and a bare "_arm" substring would steal files like
+        # "Character_Arm_BaseColor". See PACKED_LAYOUTS for the channel order.
+        {"id": "orm", "match": [],
+         "suffixes": ["OcclusionRoughnessMetallic", "ORM", "ARM"],
+         "color_space": "Raw", "raw": True},
         {"id": "baseColor", "match": ["basecolor", "base_color", "_color", "_diff", "_albedo"],
          "color_space": "sRGB", "raw": False},
         {"id": "roughness", "match": ["_roughness", "_rough"],
@@ -480,6 +502,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
                 {"id": "emission", "suffixes": ["E", "Emissive", "Emission"]},
                 {"id": "displacement", "suffixes": ["H", "Height", "Disp", "Displacement"]},
                 {"id": "opacity", "suffixes": ["O", "Opacity", "Alpha"]},
+                {"id": "orm", "suffixes": ["ORM", "ARM", "OcclusionRoughnessMetallic"]},
             ],
         },
     },
@@ -1074,6 +1097,53 @@ def resolve_channel_files(buckets: Dict[str, List[str]], config: Dict[str, Any],
     return resolved
 
 
+# ══════════════════════════════════════════════════════════════
+#  PACKED MAPS (ORM) y convención del normal
+# ══════════════════════════════════════════════════════════════
+
+# Which single-channel map each color channel of a packed map carries.
+PACKED_LAYOUTS: Dict[str, Tuple[str, str, str]] = {
+    "orm": ("ao", "roughness", "metallic"),
+}
+
+_RGB = ("R", "G", "B")
+
+
+def packed_targets(map_id: str, channel_files: Dict[str, str]) -> List[Tuple[str, str]]:
+    """[(color channel "R"/"G"/"B", target map id)] that a packed map should
+    drive. A target that also has a dedicated file of its own in
+    `channel_files` is left out: the dedicated map wins (it is usually the
+    one exported on purpose, at full precision)."""
+    layout = PACKED_LAYOUTS.get(map_id)
+    if not layout:
+        return []
+    return [(_RGB[i], target) for i, target in enumerate(layout)
+            if target not in channel_files]
+
+
+# Anywhere in the stem as its own token: Substance writes "Normal_DirectX",
+# others "_Normal_DX_4k" — the tag isn't always last.
+_NORMAL_DX_RE = re.compile(r'(?:directx|[._\-]dx)(?=$|[._\-])', re.I)
+_NORMAL_GL_RE = re.compile(r'(?:opengl|[._\-]gl)(?=$|[._\-])', re.I)
+
+
+def normal_is_directx(normal_path: str, channel_files: Dict[str, str],
+                      config: Dict[str, Any]) -> bool:
+    """Whether a normal map uses the DirectX (Y-) convention. See
+    "normal_format" in DEFAULT_CONFIG: an explicit setting wins; on "auto"
+    the file name decides, and if it says nothing, a set that also has a
+    packed ORM map is taken as an Unreal-style export (DirectX)."""
+    fmt = str(config.get("normal_format", "auto")).lower()
+    if fmt in ("directx", "opengl"):
+        return fmt == "directx"
+    stem = os.path.splitext(os.path.basename(normal_path))[0]
+    if _NORMAL_DX_RE.search(stem):
+        return True
+    if _NORMAL_GL_RE.search(stem):
+        return False
+    return any(mid in PACKED_LAYOUTS for mid in channel_files)
+
+
 def build_match_entry(obj: str, tex_base: Optional[str], score: float,
                        tex_map: Dict[str, List[str]], config: Dict[str, Any],
                        warn_fn: Optional[Callable[[str], None]] = None
@@ -1447,7 +1517,7 @@ REPORT_SKIP = "–"    # intentionally not used: disabled, opt-in, duplicate
 # Skip reasons that are a deliberate choice (shown as "–", not as a
 # failure). Anything else a front-end skips — e.g. a renderer or master
 # material with no input for that channel — is something to fix, so ✘.
-_INTENTIONAL_SKIP_REASONS = {"displacement_off"}
+_INTENTIONAL_SKIP_REASONS = {"displacement_off", "packed_superseded"}
 
 
 def _report_file_label(file_path: str, is_udim: bool = False) -> str:
@@ -1989,6 +2059,71 @@ def _wire_channel(engine: str, map_id: str, file_node: str, mat_name: str, sg_na
     return None
 
 
+def _wire_packed(mt: Dict[str, Any], representative: str, is_udim: bool,
+                 resolved: Dict[str, Tuple[str, bool]], template: Dict[str, Any],
+                 mat_name: str, created_nodes: Dict[str, str],
+                 result: Dict[str, Any]) -> None:
+    """ORM empaquetado: un solo nodo file, y cada canal de color (R = AO,
+    G = roughness, B = metallic) a su atributo del shader. Un canal cuyo
+    mapa dedicado también está en el set se deja a ese mapa
+    (packed_targets). El AO queda en created_nodes como
+    "<file>.outColorR" para el multiplicador de más abajo."""
+    map_id = mt["id"]
+    targets = packed_targets(map_id, {mid: fp for mid, (fp, _u) in resolved.items()
+                                           if mid != map_id})
+    if not targets:
+        result["skipped"][map_id] = {"reason": "packed_superseded"}
+        return
+    try:
+        stem = os.path.splitext(os.path.basename(representative))[0]
+        fn = create_texture_node(representative, f"{stem}_{map_id}")
+        if is_udim:
+            try:
+                cmds.setAttr(f"{fn}.uvTilingMode", 3)  # UDIM (Mari)
+            except Exception:
+                pass
+        apply_color_space(fn, mt["color_space"], is_raw=mt["raw"])
+        for channel, target in targets:
+            if target == "ao":
+                created_nodes["ao"] = f"{fn}.outColor{channel}"
+                continue
+            spec = template["channels"].get(target) or {}
+            attr = spec.get("attr")
+            if attr and _has_attr(mat_name, attr):
+                _set_attrs(mat_name, spec.get("set", {}))
+                cmds.connectAttr(f"{fn}.outColor{channel}", f"{mat_name}.{attr}", force=True)
+        result["wired"][map_id] = representative
+    except Exception as e:
+        _warn(f"Error procesando mapa '{map_id}': {e}")
+        result["failed"][map_id] = str(e)
+
+
+# Atributos que invierten el verde de un normal map en el nodo intermedio de
+# cada motor. Solo se setean si existen (_set_attrs), así que un nombre que
+# no exista en tu versión del renderer termina en el aviso de abajo.
+_FLIP_GREEN_ATTRS = {"bump2d": "aiFlipG", "RedshiftBumpMap": "flipY"}
+
+
+def _flip_normal_green(template: Dict[str, Any], mat_name: str, obj: str) -> None:
+    """Normal DirectX (Y-) en un DCC OpenGL: invierte el verde en el nodo
+    que lee el normal. Si el motor no tiene cómo, avisa en vez de dejar el
+    relieve al revés en silencio."""
+    spec = template["channels"].get("normal", {})
+    helper_type = spec.get("node")
+    flip_attr = _FLIP_GREEN_ATTRS.get(helper_type or "")
+    helpers: List[str] = []
+    if spec.get("attr") and _has_attr(mat_name, spec["attr"]):
+        helpers = cmds.listConnections(f"{mat_name}.{spec['attr']}", source=True,
+                                       destination=False) or []
+    for helper in helpers:
+        if flip_attr and _has_attr(helper, flip_attr):
+            cmds.setAttr(f"{helper}.{flip_attr}", 1)
+            return
+    _warn(f"[TextureAutoloader] {obj.split('|')[-1]}: the normal map looks DirectX "
+          f"(Unreal-style export) and {template['shader']} has no green-flip option "
+          f"here — set normal_format to 'opengl' or re-export the normal as OpenGL.")
+
+
 def get_selected_mesh() -> Optional[str]:
     selection = cmds.ls(selection=True)
     if not selection:
@@ -2095,6 +2230,11 @@ def process_textures(file_paths: Optional[List[str]], selected_obj: str,
             result["skipped"]["displacement"] = {"reason": "displacement_off"}
             continue
 
+        if mt["id"] in PACKED_LAYOUTS:
+            _wire_packed(mt, representative, is_udim, resolved, template, mat_name,
+                         created_nodes, result)
+            continue
+
         if mt["id"] != "ao" and mt["id"] not in template["channels"]:
             # Un map type agregado a mano en el config (algo que el README
             # invita a hacer) para el que este motor no tiene regla: se
@@ -2127,7 +2267,12 @@ def process_textures(file_paths: Optional[List[str]], selected_obj: str,
             _warn(f"Error procesando mapa '{mt['id']}': {e}")
             result["failed"][mt["id"]] = str(e)
 
-    # Post-proceso: AO × BaseColor (multiplyDivide: lo entienden los tres motores)
+    if "normal" in result["wired"] and normal_is_directx(
+            resolved["normal"][0], {mid: fp for mid, (fp, _u) in resolved.items()}, config):
+        _flip_normal_green(template, mat_name, selected_obj)
+
+    # Post-proceso: AO × BaseColor (multiplyDivide: lo entienden los tres motores).
+    # El AO puede venir de su propio mapa (outColor) o del R de un ORM.
     if "ao" in created_nodes:
         target = template["channels"]["ao"]["multiply_into"]
         base_attr = template["channels"][target]["attr"]
@@ -2143,9 +2288,14 @@ def process_textures(file_paths: Optional[List[str]], selected_obj: str,
                 cmds.setAttr(f"{mult}.input1X", 1.0)
                 cmds.setAttr(f"{mult}.input1Y", 1.0)
                 cmds.setAttr(f"{mult}.input1Z", 1.0)
-            cmds.connectAttr(f"{ao_node}.outColor", f"{mult}.input2", force=True)
+            if ao_node.endswith(".outColorR"):
+                for axis in "XYZ":
+                    cmds.connectAttr(ao_node, f"{mult}.input2{axis}", force=True)
+            else:
+                cmds.connectAttr(f"{ao_node}.outColor", f"{mult}.input2", force=True)
             cmds.connectAttr(f"{mult}.output", f"{mat_name}.{base_attr}", force=True)
-            result["wired"]["ao"] = resolved["ao"][0]
+            if "ao" in resolved:   # un AO sacado del ORM ya figura como "orm"
+                result["wired"]["ao"] = resolved["ao"][0]
         except Exception as e:
             _warn(f"Error configurando multiplicador de AO: {e}")
             result["failed"]["ao"] = str(e)

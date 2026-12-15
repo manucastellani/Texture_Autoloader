@@ -37,7 +37,11 @@ una carpeta, revisar los matches, click en Aplicar".
    antes de aplicar.
 4. **Aplica**: crea un shader nuevo por objeto y cablea baseColor,
    roughness, metallic, normal, emission, ambient occlusion (multiplicado
-   sobre base color), opacity y — sólo si lo activás — displacement.
+   sobre base color), opacity y — sólo si lo activás — displacement. Los
+   mapas empaquetados de AO/Roughness/Metallic (`_OcclusionRoughnessMetallic`,
+   `_ORM`, `_ARM`, como los del preset "Unreal Engine 4 (Packed)" de
+   Substance) se separan por canal en Maya y Blender, y a un normal DirectX
+   se le invierte el verde (ver `normal_format`).
 5. **Reporta** qué pasó con cada archivo: `✔` cableado, `✘` sin match /
    sin input para ese canal / error, `–` omitido a propósito (canal
    desactivado, displacement opcional, un duplicado de un mapa ya usado),
@@ -249,6 +253,7 @@ clave:
 | `suggest_conflict_resolution` | Propone una asignación 1 a 1 cuando hay objetos en conflicto (por defecto `true`; nunca se aplica solo) |
 | `enable_udim_detection` | Desactivalo si tu convención de nombres genera falsos positivos de UDIM |
 | `enable_displacement_wiring` | Apagado por defecto — ver arriba |
+| `normal_format` | `"auto"` (por defecto), `"opengl"` o `"directx"`. Auto lee `Normal_DirectX` / `Normal_OpenGL` / `_DX` / `_GL` del nombre y, si no dice nada, asume DirectX en un set que tiene un ORM empaquetado |
 | `language` | `"en"` o `"es"` — idioma por defecto de la UI |
 | `suffix_strip_list` / `map_types` | El vocabulario de tipos de mapa (baseColor, roughness, ...) — extendelo si tu preset de export de Substance usa otros sufijos |
 

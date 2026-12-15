@@ -361,6 +361,29 @@ def _color_socket(sockets, name: str) -> "bpy.types.NodeSocket":
     return next((s for s in sockets if s.name == name and s.type == 'RGBA'), sockets[name])
 
 
+# Nombres de las salidas del Separate Color en modo RGB.
+_RGB_OUTPUT = {"R": "Red", "G": "Green", "B": "Blue"}
+
+
+def _flip_green(node_tree, color_socket, x: float, y: float):
+    """Devuelve un socket de color igual a `color_socket` con el canal verde
+    invertido (G -> 1 - G): DirectX -> OpenGL."""
+    split = node_tree.nodes.new("ShaderNodeSeparateColor")
+    split.location = (x, y)
+    invert = node_tree.nodes.new("ShaderNodeMath")
+    invert.operation = 'SUBTRACT'
+    invert.inputs[0].default_value = 1.0
+    invert.location = (x + 180, y - 60)
+    merge = node_tree.nodes.new("ShaderNodeCombineColor")
+    merge.location = (x + 360, y)
+    node_tree.links.new(color_socket, split.inputs["Color"])
+    node_tree.links.new(split.outputs["Red"], merge.inputs["Red"])
+    node_tree.links.new(split.outputs["Green"], invert.inputs[1])
+    node_tree.links.new(invert.outputs["Value"], merge.inputs["Green"])
+    node_tree.links.new(split.outputs["Blue"], merge.inputs["Blue"])
+    return merge.outputs["Color"]
+
+
 def process_textures(obj_name: str, mat_basename: str, channel_files: Dict[str, str],
                       config: Dict[str, Any]) -> Dict[str, Any]:
     """Crea un material Principled BSDF NUEVO, lo asigna al objeto (único
@@ -393,7 +416,8 @@ def process_textures(obj_name: str, mat_basename: str, channel_files: Dict[str, 
 
     result = core.new_apply_result(material=mat.name)
     base_color_node = None
-    ao_node = None
+    ao_output = None       # socket con el AO: el Color de su imagen o el R de un ORM
+    ao_file = None
     y = 400
     skipped_displacement = 0
 
@@ -443,7 +467,12 @@ def process_textures(obj_name: str, mat_basename: str, channel_files: Dict[str, 
             if node:
                 normal_map = node_tree.nodes.new("ShaderNodeNormalMap")
                 normal_map.location = (-350, y)
-                node_tree.links.new(node.outputs["Color"], normal_map.inputs["Color"])
+                color_out = node.outputs["Color"]
+                if core.normal_is_directx(file_path, channel_files, config):
+                    # Blender lee los normales en OpenGL (Y+): a uno DirectX
+                    # (Y-) hay que invertirle el verde o el relieve sale al revés.
+                    color_out = _flip_green(node_tree, color_out, -600, y - 180)
+                node_tree.links.new(color_out, normal_map.inputs["Color"])
             link_to(normal_map if node else None, _socket(bsdf, "Normal"), map_id, file_path,
                     output_name="Normal")
 
@@ -462,6 +491,35 @@ def process_textures(obj_name: str, mat_basename: str, channel_files: Dict[str, 
                 _colorspace_for(map_id, config, "Non-Color"), "AO", -400, y)
             if ao_node is None:
                 result["failed"][map_id] = f"could not load {os.path.basename(file_path)}"
+            else:
+                ao_output, ao_file = ao_node.outputs["Color"], file_path
+
+        elif map_id in core.PACKED_LAYOUTS:
+            # ORM empaquetado: R = AO, G = roughness, B = metallic. Cada
+            # canal va por un Separate Color a su socket, salvo que el set
+            # tenga además el mapa dedicado (ese gana, ver packed_targets).
+            targets = core.packed_targets(map_id, channel_files)
+            if not targets:
+                result["skipped"][map_id] = {"reason": "packed_superseded"}
+                y -= 260
+                continue
+            node = _add_image_node(
+                node_tree, file_path, is_udim,
+                _colorspace_for(map_id, config, "Non-Color"), map_id.upper(), -650, y)
+            if node is None:
+                result["failed"][map_id] = f"could not load {os.path.basename(file_path)}"
+            else:
+                split = node_tree.nodes.new("ShaderNodeSeparateColor")
+                split.location = (-350, y)
+                node_tree.links.new(node.outputs["Color"], split.inputs["Color"])
+                sockets = {"roughness": _socket(bsdf, "Roughness"),
+                           "metallic": _socket(bsdf, "Metallic")}
+                for channel, target in targets:
+                    if target == "ao":
+                        ao_output, ao_file = split.outputs[_RGB_OUTPUT[channel]], file_path
+                    elif sockets.get(target) is not None:
+                        node_tree.links.new(split.outputs[_RGB_OUTPUT[channel]], sockets[target])
+                result["wired"][map_id] = file_path
 
         elif map_id == "opacity":
             node = _add_image_node(
@@ -504,7 +562,7 @@ def process_textures(obj_name: str, mat_basename: str, channel_files: Dict[str, 
         y -= 260
 
     # Post-proceso: AO × BaseColor, igual que en la versión de Maya
-    if ao_node is not None:
+    if ao_output is not None:
         mix_node = node_tree.nodes.new("ShaderNodeMix")
         mix_node.data_type = 'RGBA'
         mix_node.blend_type = 'MULTIPLY'
@@ -515,12 +573,13 @@ def process_textures(obj_name: str, mat_basename: str, channel_files: Dict[str, 
             node_tree.links.new(base_color_node.outputs["Color"], input_a)
         else:
             input_a.default_value = (1.0, 1.0, 1.0, 1.0)
-        node_tree.links.new(ao_node.outputs["Color"], _color_socket(mix_node.inputs, "B"))
+        node_tree.links.new(ao_output, _color_socket(mix_node.inputs, "B"))
         base_socket = _socket(bsdf, "Base Color")
         if base_socket:
             node_tree.links.new(_color_socket(mix_node.outputs, "Result"), base_socket)
-            result["wired"]["ao"] = channel_files["ao"]
-        else:
+            if "ao" in channel_files:   # un AO sacado del ORM ya figura como "orm"
+                result["wired"]["ao"] = ao_file
+        elif "ao" in channel_files:
             result["skipped"]["ao"] = {"reason": "no_target", "target": "Principled BSDF"}
 
     if skipped_displacement:

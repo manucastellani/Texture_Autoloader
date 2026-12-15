@@ -207,9 +207,60 @@ def run(tmp):
     # ── The config's color_space is honored, not hardcoded ─────
     _check_colorspace_from_config(addon, rock, props)
 
+    # ── Packed ORM + DirectX normal (Unreal-style export) ───────
+    _check_packed_orm(addon, tmp, props)
+
     # ── Matching conflicts, in the real panel ───────────────────
     #  Rescans a different folder, so it goes last.
     _check_conflicts(addon, tmp, props)
+
+
+def _check_packed_orm(addon, tmp, props):
+    """Substance's "Unreal Engine 4 (Packed)" export: BaseColor, a DirectX
+    Normal and OcclusionRoughnessMetallic. The packed map used to be taken
+    for AO, leaving roughness and metallic unwired."""
+    tex = os.path.join(tmp, "textures_orm")
+    os.makedirs(tex)
+    for map_name in ("BaseColor", "Normal", "OcclusionRoughnessMetallic"):
+        write_png(os.path.join(tex, "Termo_Cuerpo_%s.png" % map_name))
+    cuerpo = make_mesh("SM_Termo_Cuerpo")
+    select_only([cuerpo])
+    props.match_mode = "object_name"
+    props.folder = tex
+    bpy.ops.texture_autoloader.scan_folder()
+    bpy.ops.texture_autoloader.smart_match()
+    bpy.ops.texture_autoloader.apply_all()
+
+    mat = material_of(cuerpo)
+    if not check(mat is not None, "SM_Termo_Cuerpo got a material"):
+        return
+    bsdf = next(n for n in mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED")
+    for socket, channel in (("Roughness", "Green"), ("Metallic", "Blue")):
+        src = source_of(bsdf.inputs[socket])
+        check(src is not None and src.node.type == "SEPARATE_COLOR" and src.name == channel,
+              "%s comes from the ORM's %s channel (%s)"
+              % (socket, channel, src.name if src else None))
+    base_src = source_of(bsdf.inputs["Base Color"])
+    ao = None
+    if base_src and base_src.node.type == "MIX":
+        ao = next((source_of(s) for s in base_src.node.inputs
+                   if s.is_linked and source_of(s).node.type == "SEPARATE_COLOR"), None)
+    check(ao is not None and ao.name == "Red",
+          "AO comes from the ORM's red channel, multiplied over the base color")
+    orm_img = next((n.image for n in mat.node_tree.nodes if n.type == "TEX_IMAGE"
+                    and n.image and "OcclusionRoughnessMetallic" in n.image.filepath), None)
+    check(orm_img is not None and orm_img.colorspace_settings.name == "Non-Color",
+          "the ORM image is Non-Color")
+    nmap = next(n for n in mat.node_tree.nodes if n.type == "NORMAL_MAP")
+    nsrc = source_of(nmap.inputs["Color"])
+    check(nsrc is not None and nsrc.node.type == "COMBINE_COLOR",
+          "the DirectX normal gets its green channel flipped before the Normal Map")
+    result = next((m.get("result") for m in addon._MATCHES
+                   if m["obj"] == "SM_Termo_Cuerpo"), None) or {}
+    check(set(result.get("wired", {})) == {"baseColor", "normal", "orm"}
+          and not result.get("failed") and not result.get("skipped"),
+          "the report shows baseColor, normal and orm wired (%s)"
+          % sorted(result.get("wired", {})))
 
 
 def _check_conflicts(addon, tmp, props):

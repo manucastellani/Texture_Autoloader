@@ -142,6 +142,8 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "report_reason_udim_unsupported": "UDIM isn't supported here yet",
         "report_reason_not_wired": "not wired",
         "report_reason_duplicate": "ignored, another {map_id} file is used",
+        "report_reason_packed_superseded": (
+            "ignored, the set has its own AO / roughness / metallic maps"),
         "report_reason_unknown": "not used",
         "report_status_cancelled": "not applied (batch cancelled)",
         "report_status_no_channels": "not applied (all channels disabled)",
@@ -284,6 +286,8 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "report_reason_udim_unsupported": "UDIM todavía no está soportado acá",
         "report_reason_not_wired": "no se cableó",
         "report_reason_duplicate": "ignorado, se usa otro archivo de {map_id}",
+        "report_reason_packed_superseded": (
+            "ignorado, el set ya tiene sus propios mapas de AO / roughness / metallic"),
         "report_reason_unknown": "no se usó",
         "report_status_cancelled": "no se aplicó (se canceló el batch)",
         "report_status_no_channels": "no se aplicó (todos los canales desactivados)",
@@ -429,6 +433,14 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     # and reported, but not wired, until this is turned on deliberately
     # and the scale is tuned by hand on the generated displacement node.
     "enable_displacement_wiring": False,
+    # Green channel convention of the normal maps: "opengl" (Blender, Maya),
+    # "directx" (Unreal, Substance's "Unreal Engine 4 (Packed)" preset) or
+    # "auto". Auto reads it from the file name (Normal_DirectX / Normal_OpenGL,
+    # _DX / _GL) and, when the name doesn't say, assumes DirectX for a set
+    # that also has a packed ORM map — that combination is what Unreal-style
+    # exports produce. The front-ends flip the green channel when the
+    # convention doesn't match the DCC's.
+    "normal_format": "auto",
     # Broad list used ONLY to strip the map-type suffix from the asset
     # name when grouping files in scan_texture_folder.
     "suffix_strip_list": [
@@ -437,6 +449,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "roughness", "rough", "rgh",
         "metallic", "metalness", "metal", "met",
         "ambientocclusion", "ambient_occlusion", "mixed_ao", "occlusion", "occ", "ao",
+        "occlusionroughnessmetallic", "orm", "arm",
         "emissive", "emission", "emit",
         "height", "disp", "displacement",
         "opacity", "alpha", "mask",
@@ -445,6 +458,15 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     # matches a file claims it. "raw" = True forces a non-color-managed
     # (linear/raw) colorspace for that map.
     "map_types": [
+        # Packed AO / Roughness / Metallic in R / G / B (Substance's "Unreal
+        # Engine 4 (Packed)" preset, glTF, Poly Haven's ARM). First in the
+        # list and matched only as a SUFFIX: the name "...OcclusionRoughness
+        # Metallic" contains "_occlusion", so the AO rule below would claim
+        # it otherwise, and a bare "_arm" substring would steal files like
+        # "Character_Arm_BaseColor". See PACKED_LAYOUTS for the channel order.
+        {"id": "orm", "match": [],
+         "suffixes": ["OcclusionRoughnessMetallic", "ORM", "ARM"],
+         "color_space": "Raw", "raw": True},
         {"id": "baseColor", "match": ["basecolor", "base_color", "_color", "_diff", "_albedo"],
          "color_space": "sRGB", "raw": False},
         {"id": "roughness", "match": ["_roughness", "_rough"],
@@ -486,6 +508,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
                 {"id": "emission", "suffixes": ["E", "Emissive", "Emission"]},
                 {"id": "displacement", "suffixes": ["H", "Height", "Disp", "Displacement"]},
                 {"id": "opacity", "suffixes": ["O", "Opacity", "Alpha"]},
+                {"id": "orm", "suffixes": ["ORM", "ARM", "OcclusionRoughnessMetallic"]},
             ],
         },
     },
@@ -1080,6 +1103,53 @@ def resolve_channel_files(buckets: Dict[str, List[str]], config: Dict[str, Any],
     return resolved
 
 
+# ══════════════════════════════════════════════════════════════
+#  PACKED MAPS (ORM) y convención del normal
+# ══════════════════════════════════════════════════════════════
+
+# Which single-channel map each color channel of a packed map carries.
+PACKED_LAYOUTS: Dict[str, Tuple[str, str, str]] = {
+    "orm": ("ao", "roughness", "metallic"),
+}
+
+_RGB = ("R", "G", "B")
+
+
+def packed_targets(map_id: str, channel_files: Dict[str, str]) -> List[Tuple[str, str]]:
+    """[(color channel "R"/"G"/"B", target map id)] that a packed map should
+    drive. A target that also has a dedicated file of its own in
+    `channel_files` is left out: the dedicated map wins (it is usually the
+    one exported on purpose, at full precision)."""
+    layout = PACKED_LAYOUTS.get(map_id)
+    if not layout:
+        return []
+    return [(_RGB[i], target) for i, target in enumerate(layout)
+            if target not in channel_files]
+
+
+# Anywhere in the stem as its own token: Substance writes "Normal_DirectX",
+# others "_Normal_DX_4k" — the tag isn't always last.
+_NORMAL_DX_RE = re.compile(r'(?:directx|[._\-]dx)(?=$|[._\-])', re.I)
+_NORMAL_GL_RE = re.compile(r'(?:opengl|[._\-]gl)(?=$|[._\-])', re.I)
+
+
+def normal_is_directx(normal_path: str, channel_files: Dict[str, str],
+                      config: Dict[str, Any]) -> bool:
+    """Whether a normal map uses the DirectX (Y-) convention. See
+    "normal_format" in DEFAULT_CONFIG: an explicit setting wins; on "auto"
+    the file name decides, and if it says nothing, a set that also has a
+    packed ORM map is taken as an Unreal-style export (DirectX)."""
+    fmt = str(config.get("normal_format", "auto")).lower()
+    if fmt in ("directx", "opengl"):
+        return fmt == "directx"
+    stem = os.path.splitext(os.path.basename(normal_path))[0]
+    if _NORMAL_DX_RE.search(stem):
+        return True
+    if _NORMAL_GL_RE.search(stem):
+        return False
+    return any(mid in PACKED_LAYOUTS for mid in channel_files)
+
+
 def build_match_entry(obj: str, tex_base: Optional[str], score: float,
                        tex_map: Dict[str, List[str]], config: Dict[str, Any],
                        warn_fn: Optional[Callable[[str], None]] = None
@@ -1453,7 +1523,7 @@ REPORT_SKIP = "–"    # intentionally not used: disabled, opt-in, duplicate
 # Skip reasons that are a deliberate choice (shown as "–", not as a
 # failure). Anything else a front-end skips — e.g. a renderer or master
 # material with no input for that channel — is something to fix, so ✘.
-_INTENTIONAL_SKIP_REASONS = {"displacement_off"}
+_INTENTIONAL_SKIP_REASONS = {"displacement_off", "packed_superseded"}
 
 
 def _report_file_label(file_path: str, is_udim: bool = False) -> str:
@@ -1924,6 +1994,29 @@ def _color_socket(sockets, name: str) -> "bpy.types.NodeSocket":
     return next((s for s in sockets if s.name == name and s.type == 'RGBA'), sockets[name])
 
 
+# Nombres de las salidas del Separate Color en modo RGB.
+_RGB_OUTPUT = {"R": "Red", "G": "Green", "B": "Blue"}
+
+
+def _flip_green(node_tree, color_socket, x: float, y: float):
+    """Devuelve un socket de color igual a `color_socket` con el canal verde
+    invertido (G -> 1 - G): DirectX -> OpenGL."""
+    split = node_tree.nodes.new("ShaderNodeSeparateColor")
+    split.location = (x, y)
+    invert = node_tree.nodes.new("ShaderNodeMath")
+    invert.operation = 'SUBTRACT'
+    invert.inputs[0].default_value = 1.0
+    invert.location = (x + 180, y - 60)
+    merge = node_tree.nodes.new("ShaderNodeCombineColor")
+    merge.location = (x + 360, y)
+    node_tree.links.new(color_socket, split.inputs["Color"])
+    node_tree.links.new(split.outputs["Red"], merge.inputs["Red"])
+    node_tree.links.new(split.outputs["Green"], invert.inputs[1])
+    node_tree.links.new(invert.outputs["Value"], merge.inputs["Green"])
+    node_tree.links.new(split.outputs["Blue"], merge.inputs["Blue"])
+    return merge.outputs["Color"]
+
+
 def process_textures(obj_name: str, mat_basename: str, channel_files: Dict[str, str],
                       config: Dict[str, Any]) -> Dict[str, Any]:
     """Crea un material Principled BSDF NUEVO, lo asigna al objeto (único
@@ -1956,7 +2049,8 @@ def process_textures(obj_name: str, mat_basename: str, channel_files: Dict[str, 
 
     result = new_apply_result(material=mat.name)
     base_color_node = None
-    ao_node = None
+    ao_output = None       # socket con el AO: el Color de su imagen o el R de un ORM
+    ao_file = None
     y = 400
     skipped_displacement = 0
 
@@ -2006,7 +2100,12 @@ def process_textures(obj_name: str, mat_basename: str, channel_files: Dict[str, 
             if node:
                 normal_map = node_tree.nodes.new("ShaderNodeNormalMap")
                 normal_map.location = (-350, y)
-                node_tree.links.new(node.outputs["Color"], normal_map.inputs["Color"])
+                color_out = node.outputs["Color"]
+                if normal_is_directx(file_path, channel_files, config):
+                    # Blender lee los normales en OpenGL (Y+): a uno DirectX
+                    # (Y-) hay que invertirle el verde o el relieve sale al revés.
+                    color_out = _flip_green(node_tree, color_out, -600, y - 180)
+                node_tree.links.new(color_out, normal_map.inputs["Color"])
             link_to(normal_map if node else None, _socket(bsdf, "Normal"), map_id, file_path,
                     output_name="Normal")
 
@@ -2025,6 +2124,35 @@ def process_textures(obj_name: str, mat_basename: str, channel_files: Dict[str, 
                 _colorspace_for(map_id, config, "Non-Color"), "AO", -400, y)
             if ao_node is None:
                 result["failed"][map_id] = f"could not load {os.path.basename(file_path)}"
+            else:
+                ao_output, ao_file = ao_node.outputs["Color"], file_path
+
+        elif map_id in PACKED_LAYOUTS:
+            # ORM empaquetado: R = AO, G = roughness, B = metallic. Cada
+            # canal va por un Separate Color a su socket, salvo que el set
+            # tenga además el mapa dedicado (ese gana, ver packed_targets).
+            targets = packed_targets(map_id, channel_files)
+            if not targets:
+                result["skipped"][map_id] = {"reason": "packed_superseded"}
+                y -= 260
+                continue
+            node = _add_image_node(
+                node_tree, file_path, is_udim,
+                _colorspace_for(map_id, config, "Non-Color"), map_id.upper(), -650, y)
+            if node is None:
+                result["failed"][map_id] = f"could not load {os.path.basename(file_path)}"
+            else:
+                split = node_tree.nodes.new("ShaderNodeSeparateColor")
+                split.location = (-350, y)
+                node_tree.links.new(node.outputs["Color"], split.inputs["Color"])
+                sockets = {"roughness": _socket(bsdf, "Roughness"),
+                           "metallic": _socket(bsdf, "Metallic")}
+                for channel, target in targets:
+                    if target == "ao":
+                        ao_output, ao_file = split.outputs[_RGB_OUTPUT[channel]], file_path
+                    elif sockets.get(target) is not None:
+                        node_tree.links.new(split.outputs[_RGB_OUTPUT[channel]], sockets[target])
+                result["wired"][map_id] = file_path
 
         elif map_id == "opacity":
             node = _add_image_node(
@@ -2067,7 +2195,7 @@ def process_textures(obj_name: str, mat_basename: str, channel_files: Dict[str, 
         y -= 260
 
     # Post-proceso: AO × BaseColor, igual que en la versión de Maya
-    if ao_node is not None:
+    if ao_output is not None:
         mix_node = node_tree.nodes.new("ShaderNodeMix")
         mix_node.data_type = 'RGBA'
         mix_node.blend_type = 'MULTIPLY'
@@ -2078,12 +2206,13 @@ def process_textures(obj_name: str, mat_basename: str, channel_files: Dict[str, 
             node_tree.links.new(base_color_node.outputs["Color"], input_a)
         else:
             input_a.default_value = (1.0, 1.0, 1.0, 1.0)
-        node_tree.links.new(ao_node.outputs["Color"], _color_socket(mix_node.inputs, "B"))
+        node_tree.links.new(ao_output, _color_socket(mix_node.inputs, "B"))
         base_socket = _socket(bsdf, "Base Color")
         if base_socket:
             node_tree.links.new(_color_socket(mix_node.outputs, "Result"), base_socket)
-            result["wired"]["ao"] = channel_files["ao"]
-        else:
+            if "ao" in channel_files:   # un AO sacado del ORM ya figura como "orm"
+                result["wired"]["ao"] = ao_file
+        elif "ao" in channel_files:
             result["skipped"]["ao"] = {"reason": "no_target", "target": "Principled BSDF"}
 
     if skipped_displacement:

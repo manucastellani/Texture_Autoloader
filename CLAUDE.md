@@ -46,7 +46,9 @@ Lo que falta, por orden:
    nombres documentados y verificados contra el stub de `maya.cmds`, pero nunca
    corrieron de verdad. En la máquina de desarrollo solo hay Arnold.
 2. **Unreal**: UDIM (requiere virtual textures), displacement y texturas empaquetadas
-   (ORM).
+   (ORM). En Maya y Blender el ORM ya se separa por canal (rama `feature/packed-orm`);
+   en Unreal hoy sale como ✘ "missing_param" hasta que el Master Material tenga un
+   parámetro para el mapa empaquetado (`parameters["orm"]`).
 3. **CI** que corra `run_unit_tests.py` y `build_standalone.py --check` en cada push.
    Los de integración necesitan los DCCs instalados, así que siguen siendo locales.
 4. **Blender 4.x sin verificar**: el addon declara soporte desde 4.0 y solo se probó en
