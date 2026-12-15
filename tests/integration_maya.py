@@ -191,6 +191,10 @@ def run(build, tmp):
     check(not dangling,
           "a map type with no wiring rule leaves no unconnected node (%s)" % (dangling or "none"))
 
+    # ── Packed ORM + DirectX normal, manual add-to-existing ────
+    check_packed_orm(ta, tmp, config)
+    check_manual_add(ta, tmp, config)
+
     # ── The dialog ──────────────────────────────────────────────
     dialog = ta.TextureAutoloaderDialog
     check(dialog.MINIMUM_HEIGHT <= 1032,
@@ -200,6 +204,7 @@ def run(build, tmp):
         built = dlg.windowTitle() != ""
         check(built, "the Qt dialog builds")
         check_conflicts_in_tree(ta, dlg, tmp, config)
+        check_new_widgets(ta, dlg)
         dlg.close()
     except Exception as e:
         import traceback
@@ -261,6 +266,83 @@ def check_conflicts_in_tree(ta, dlg, tmp, config):
           "reassigning by hand clears that object's conflict")
     check("M_Bombilla_Pico" not in dlg.match_summary["unused_sets"],
           "...and the set stops being listed as unused")
+
+
+def check_packed_orm(ta, tmp, config):
+    """Substance's "Unreal Engine 4 (Packed)" export: the ORM used to be taken
+    for AO, so roughness and metalness stayed unwired."""
+    import maya.cmds as cmds
+    tex = os.path.join(tmp, "textures_orm")
+    os.makedirs(tex)
+    for map_name in ("BaseColor", "Normal", "OcclusionRoughnessMetallic"):
+        write_png(os.path.join(tex, "Termo_Cuerpo_%s.png" % map_name))
+    cuerpo = cmds.polyCube(name="SM_Termo_Cuerpo")[0]
+    apply_to(ta, [cuerpo], tex, config)
+    shader = ta._find_autoloader_shader(cuerpo)
+    if not check(shader is not None, "SM_Termo_Cuerpo got a shader (%s)" % shader):
+        return
+    for attr, channel in (("specularRoughness", "outColorG"), ("metalness", "outColorB")):
+        plugs = cmds.listConnections("%s.%s" % (shader, attr), source=True,
+                                     destination=False, plugs=True) or []
+        check(len(plugs) == 1 and plugs[0].endswith("." + channel)
+              and cmds.nodeType(plugs[0].split(".")[0]) == "file",
+              "%s comes from the ORM file's %s (%s)" % (attr, channel, plugs))
+    mult = source_node(cmds, "%s.baseColor" % shader)
+    ao_plugs = (cmds.listConnections("%s.input2X" % mult, source=True, destination=False,
+                                     plugs=True) or []) if mult else []
+    check(ao_plugs and ao_plugs[0].endswith(".outColorR"),
+          "AO comes from the ORM's red channel into the multiply (%s)" % ao_plugs)
+    bump = source_node(cmds, "%s.normalCamera" % shader)
+    flip = cmds.getAttr("%s.aiFlipG" % bump) if bump and cmds.attributeQuery(
+        "aiFlipG", node=bump, exists=True) else None
+    check(flip in (True, 1), "the DirectX normal's green is flipped on the bump2d (aiFlipG=%s)"
+          % flip)
+    record = ta.core.decode_channel_record(
+        cmds.getAttr("%s.%s" % (shader, ta.core.CHANNEL_RECORD_KEY)))
+    check(set(record) == {"baseColor", "normal", "orm"},
+          "the shader records which file went to each channel (%s)" % sorted(record))
+
+
+def check_manual_add(ta, tmp, config):
+    """Manual mode with "Add to the maps already applied": an AO picked by
+    hand joins what SM_Termo_Cuerpo already had instead of replacing it."""
+    import maya.cmds as cmds
+    extra = os.path.join(tmp, "extra")
+    os.makedirs(extra)
+    ao = os.path.join(extra, "Termo_Cuerpo_AO.png")
+    write_png(ao)
+    cmds.select("SM_Termo_Cuerpo", replace=True)
+    real_dialog = cmds.fileDialog2
+    cmds.fileDialog2 = lambda **kw: [ao]
+    ta.cmds.fileDialog2 = cmds.fileDialog2
+    try:
+        report = ta.load_textures_and_apply(config, "en", add_to_existing=True)
+    finally:
+        cmds.fileDialog2 = real_dialog
+        ta.cmds.fileDialog2 = real_dialog
+    shader = ta._find_autoloader_shader("SM_Termo_Cuerpo")
+    files = sorted(os.path.basename(cmds.getAttr("%s.fileTextureName" % n))
+                   for n in (cmds.listHistory(shader) or []) if cmds.nodeType(n) == "file")
+    check(files == ["Termo_Cuerpo_AO.png", "Termo_Cuerpo_BaseColor.png",
+                    "Termo_Cuerpo_Normal.png", "Termo_Cuerpo_OcclusionRoughnessMetallic.png"],
+          "adding an AO by hand keeps BaseColor, Normal and ORM (%s)" % files)
+    check("Kept from the previous material" in (report or ""),
+          "...and the report says what was kept")
+
+
+def check_new_widgets(ta, dlg):
+    """The add-map button, the manual checkbox and the filterable reassign list."""
+    check(dlg.btn_add_map.text().strip().endswith("ADD MAP") or "MAPA" in dlg.btn_add_map.text(),
+          "the preview has the add-map button (%r)" % dlg.btn_add_map.text())
+    check(dlg.chk_manual_add.isChecked(), "'Add to the maps already applied' is on by default")
+    names = ["MAT_TermoMS_Cuerpo", "MAT_TermoMS_PicoTapa", "M_Mate"]
+    pick = ta.FilterPickDialog(dlg, "t", "l", names, pinned="-", placeholder="filter")
+    pick.edit_filter.setText("pico tapa")
+    check(pick.choice() == "MAT_TermoMS_PicoTapa",
+          "typing in the reassign list filters it (%s)" % pick.choice())
+    pick.edit_filter.setText("zzz")
+    check(pick.choice() is None, "...and with no results Enter picks nothing")
+    pick.close()
 
 
 def close_tool_logs():
