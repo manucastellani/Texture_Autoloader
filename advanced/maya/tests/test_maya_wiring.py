@@ -110,3 +110,37 @@ def test_dedicated_roughness_beats_the_packed_one(ta):
         engine="arnold")
     rough = _sources(cmds, "M_Cuerpo_MAT.specularRoughness")
     assert len(rough) == 1 and not rough[0].endswith(".outColorG")
+
+
+def test_the_shader_records_which_file_went_to_each_channel(ta):
+    import maya.cmds as cmds
+    cmds.reset()
+    files = {"baseColor": "/tex/Rock_BaseColor.png", "normal": "/tex/Rock_Normal.png"}
+    ta.process_textures(None, "SM_Rock", mat_basename="Rock",
+                        config=ta.MAYA_DEFAULT_CONFIG, channel_files=files)
+    record = cmds._set_attrs.get("M_Rock_MAT." + ta.core.CHANNEL_RECORD_KEY)
+    assert ta.core.decode_channel_record(record) == files
+
+
+def test_manual_add_merges_into_the_existing_material(ta, monkeypatch):
+    import maya.cmds as cmds
+    cmds.reset()
+    existing = {"baseColor": "/tex/Rock_BaseColor.png", "normal": "/tex/Rock_Normal.png"}
+    monkeypatch.setattr(cmds, "ls", lambda **kw: ["SM_Rock"])
+    monkeypatch.setattr(cmds, "fileDialog2", lambda **kw: ["/tex/Rock_AO.png"])
+    monkeypatch.setattr(ta, "existing_channel_files", lambda obj, cfg: dict(existing))
+    applied = {}
+
+    def fake_process(_paths, obj, mat_basename=None, config=None, channel_files=None,
+                     engine=None):
+        applied.update(channel_files)
+        return ta.core.new_apply_result("M_Rock_MAT")
+
+    monkeypatch.setattr(ta, "process_textures", fake_process)
+    report = ta.load_textures_and_apply(ta.MAYA_DEFAULT_CONFIG, "en", add_to_existing=True)
+    assert applied == dict(existing, ao="/tex/Rock_AO.png")
+    assert "Kept from the previous material: baseColor, normal" in report
+
+    applied.clear()
+    ta.load_textures_and_apply(ta.MAYA_DEFAULT_CONFIG, "en", add_to_existing=False)
+    assert applied == {"ao": "/tex/Rock_AO.png"}

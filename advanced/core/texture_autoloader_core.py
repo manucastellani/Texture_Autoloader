@@ -69,6 +69,7 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "section_manual": "MANUAL",
         "section_manual_desc": "Select an object and choose the texture files one by one.",
         "btn_manual_apply": "SELECT FILES AND APPLY",
+        "manual_add_to_existing": "Add to the maps already applied",
         "section_autoloader": "AUTO-LOADER",
         "section_autoloader_desc": (
             "Scan a folder, match meshes to texture sets by name, and apply in "
@@ -177,6 +178,11 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "tip_apply_all": "Wire a Principled BSDF for every matched object in the batch",
         "tip_show_report": "Show the ✔/✘ report of the last run",
         "tip_manual_apply": "Pick texture files by hand and apply them to the active object",
+        "tip_manual_add_to_existing": (
+            "On: the files you pick are added to the object's current Texture Autoloader "
+            "material, and only replace a map of the same type. Off: the material is "
+            "rebuilt with just the files you pick"),
+        "report_kept_channels": "Kept from the previous material: {channels}",
         # ── Settings: render engine (Maya) ──
         "render_engine_label": "RENDER ENGINE",
         "render_engine_title": "Render engine",
@@ -214,6 +220,7 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "section_manual": "MANUAL",
         "section_manual_desc": "Seleccioná un objeto y elegí los archivos de textura individualmente.",
         "btn_manual_apply": "SELECCIONAR ARCHIVOS  Y  APLICAR",
+        "manual_add_to_existing": "Sumar a los mapas ya aplicados",
         "section_autoloader": "AUTO-LOADER",
         "section_autoloader_desc": (
             "Escaneá una carpeta, empareja meshes por nombre y aplicá en batch. "
@@ -320,6 +327,11 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "tip_apply_all": "Cablear un Principled BSDF para cada objeto emparejado del batch",
         "tip_show_report": "Ver el reporte ✔/✘ de la última corrida",
         "tip_manual_apply": "Elegir archivos de textura a mano y aplicarlos al objeto activo",
+        "tip_manual_add_to_existing": (
+            "Activado: los archivos que elijas se suman al material de Texture Autoloader "
+            "que ya tiene el objeto, y solo reemplazan un mapa del mismo tipo. Desactivado: "
+            "el material se rearma solo con los archivos que elijas"),
+        "report_kept_channels": "Se mantuvieron del material anterior: {channels}",
         # ── Configuración: motor de render (Maya) ──
         "render_engine_label": "MOTOR DE RENDER",
         "render_engine_title": "Motor de render",
@@ -1101,6 +1113,55 @@ def resolve_channel_files(buckets: Dict[str, List[str]], config: Dict[str, Any],
                     f"{os.path.basename(files[0])}")
         resolved[map_id] = (representative, is_udim)
     return resolved
+
+
+# ══════════════════════════════════════════════════════════════
+#  MODO MANUAL: SUMAR A LO YA APLICADO
+# ══════════════════════════════════════════════════════════════
+
+# Where the front-ends record which file went to each channel on a material
+# they built (a JSON {map_id: path}): a custom property in Blender, a string
+# attribute in Maya. It's what lets the manual mode add a map instead of
+# rebuilding the material with only the new files.
+CHANNEL_RECORD_KEY = "texture_autoloader_channels"
+
+
+def encode_channel_record(channel_files: Dict[str, str]) -> str:
+    return json.dumps(channel_files, sort_keys=True)
+
+
+def decode_channel_record(text: Any) -> Dict[str, str]:
+    """{map_id: path} from a recorded string; {} for anything unreadable."""
+    try:
+        data = json.loads(text) if isinstance(text, str) else None
+    except ValueError:
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {str(k): v for k, v in data.items() if isinstance(v, str) and v}
+
+
+def channels_from_files(file_paths: List[str],
+                        map_types: List[Dict[str, Any]]) -> Dict[str, str]:
+    """{map_id: path} for a material built before the channel record
+    existed: each texture it uses is classified by name, first one wins."""
+    channels: Dict[str, str] = {}
+    for fp in file_paths:
+        map_id = classify_map_type(fp, map_types)
+        if map_id and map_id not in channels:
+            channels[map_id] = fp
+    return channels
+
+
+def merge_channel_files(existing: Dict[str, str], added: Dict[str, str]
+                        ) -> Tuple[Dict[str, str], List[str]]:
+    """What the material ends up with when the manual mode ADDS files:
+    everything it already had, plus the new files; a new file replaces only
+    the map of its own type. Returns (merged, ids kept from `existing`)."""
+    merged = dict(existing)
+    merged.update(added)
+    kept = sorted(mid for mid in existing if mid not in added)
+    return merged, kept
 
 
 # ══════════════════════════════════════════════════════════════

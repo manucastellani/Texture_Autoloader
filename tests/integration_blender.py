@@ -210,6 +210,9 @@ def run(tmp):
     # ── Packed ORM + DirectX normal (Unreal-style export) ───────
     _check_packed_orm(addon, tmp, props)
 
+    # ── Manual mode adds to the material instead of replacing it
+    _check_manual_add(addon, tmp, props)
+
     # ── Matching conflicts, in the real panel ───────────────────
     #  Rescans a different folder, so it goes last.
     _check_conflicts(addon, tmp, props)
@@ -261,6 +264,52 @@ def _check_packed_orm(addon, tmp, props):
           and not result.get("failed") and not result.get("skipped"),
           "the report shows baseColor, normal and orm wired (%s)"
           % sorted(result.get("wired", {})))
+
+
+def _check_manual_add(addon, tmp, props):
+    """SM_Termo_Cuerpo was textured by the Auto-Loader just before (BaseColor,
+    Normal, ORM). Picking only an AO by hand used to rebuild the material
+    with that AO alone; with "Add to the maps already applied" it is added."""
+    cuerpo = bpy.data.objects["SM_Termo_Cuerpo"]
+    extra = os.path.join(tmp, "extra")
+    os.makedirs(extra)
+    write_png(os.path.join(extra, "Termo_Cuerpo_AO.png"), (200, 200, 200))
+    select_only([cuerpo])
+
+    def wired_files():
+        mat = material_of(cuerpo)
+        return sorted(os.path.basename(n.image.filepath) for n in mat.node_tree.nodes
+                      if n.type == "TEX_IMAGE" and n.image) if mat else []
+
+    props.manual_add = True
+    bpy.ops.texture_autoloader.manual_apply(
+        directory=extra, files=[{"name": "Termo_Cuerpo_AO.png"}])
+    got = wired_files()
+    check(got == ["Termo_Cuerpo_AO.png", "Termo_Cuerpo_BaseColor.png",
+                  "Termo_Cuerpo_Normal.png", "Termo_Cuerpo_OcclusionRoughnessMetallic.png"],
+          "adding an AO by hand keeps BaseColor, Normal and ORM (%s)" % got)
+    bsdf = next(n for n in material_of(cuerpo).node_tree.nodes if n.type == "BSDF_PRINCIPLED")
+    rough = source_of(bsdf.inputs["Roughness"])
+    check(rough is not None and rough.name == "Green",
+          "...and roughness still comes from the ORM")
+    base = source_of(bsdf.inputs["Base Color"])
+    ao_img = None
+    if base and base.node.type == "MIX":
+        ao_img = next((source_of(i).node.image for i in base.node.inputs if i.is_linked
+                       and source_of(i).node.type == "TEX_IMAGE"
+                       and "_AO" in source_of(i).node.image.filepath), None)
+    check(ao_img is not None, "...and the dedicated AO wins over the ORM's red channel")
+
+    # Doing it again must not pile up duplicates: the record says what's there.
+    bpy.ops.texture_autoloader.manual_apply(
+        directory=extra, files=[{"name": "Termo_Cuerpo_AO.png"}])
+    check(wired_files() == got, "applying the same AO twice leaves the same material")
+
+    props.manual_add = False
+    bpy.ops.texture_autoloader.manual_apply(
+        directory=extra, files=[{"name": "Termo_Cuerpo_AO.png"}])
+    check(wired_files() == ["Termo_Cuerpo_AO.png"],
+          "with the option off, the material is rebuilt with just the picked files")
 
 
 def _check_conflicts(addon, tmp, props):

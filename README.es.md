@@ -42,6 +42,13 @@ una carpeta, revisar los matches, click en Aplicar".
    `_ORM`, `_ARM`, como los del preset "Unreal Engine 4 (Packed)" de
    Substance) se separan por canal en Maya y Blender, y a un normal DirectX
    se le invierte el verde (ver `normal_format`).
+
+   El **modo manual** (elegir archivos a mano para el objeto seleccionado)
+   tiene un checkbox *Sumar a los mapas ya aplicados*, activado por
+   defecto: los archivos que elegís se suman al material que la herramienta
+   ya armó para ese objeto y solo reemplazan un mapa del mismo tipo — por
+   ejemplo, sumar un AO a un set que aplicó el Auto-Loader sin perder el
+   resto. Desactivalo para rearmar el material solo con esos archivos.
 5. **Reporta** qué pasó con cada archivo: `✔` cableado, `✘` sin match /
    sin input para ese canal / error, `–` omitido a propósito (canal
    desactivado, displacement opcional, un duplicado de un mapa ya usado),

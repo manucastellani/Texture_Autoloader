@@ -75,6 +75,14 @@ def setAttr(plug, *values, **kwargs):
     _set_attrs[plug] = values[0] if len(values) == 1 else values
 
 
+def getAttr(plug, **kwargs):
+    return _set_attrs.get(plug)
+
+
+def addAttr(node, longName=None, dataType=None, **kwargs):
+    _set_attrs.setdefault(f"{node}.{longName}", None)
+
+
 def connectAttr(source, destination, force=False, **kwargs):
     _connections.append((source, destination))
 

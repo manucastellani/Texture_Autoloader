@@ -39,6 +39,13 @@ click Apply."
    `_ARM`, as in Substance's "Unreal Engine 4 (Packed)" preset) are split
    by channel in Maya and Blender, and a DirectX normal gets its green
    channel flipped (see `normal_format`).
+
+   The **manual mode** (pick files by hand for the selected object) has an
+   *Add to the maps already applied* checkbox, on by default: the files you
+   pick are added to the material the tool already built for that object
+   and only replace a map of the same type — e.g. add an AO to a set the
+   Auto-Loader applied without losing the rest. Turn it off to rebuild the
+   material with just the picked files.
 5. **Report** what happened, per file: `✔` wired, `✘` no match / no input
    for that channel / error, `–` deliberately skipped (channel turned
    off, displacement opt-in, a duplicate of a map already used), plus the

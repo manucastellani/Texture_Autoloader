@@ -234,6 +234,22 @@ def _get_assigned_material_name(obj: "bpy.types.Object") -> Optional[str]:
     return None
 
 
+def existing_channel_files(obj: "bpy.types.Object",
+                           config: Dict[str, Any]) -> Dict[str, str]:
+    """{map_id: path} del material de Texture Autoloader que ya tiene el
+    objeto ({} si no tiene). Lo lee del registro que deja process_textures;
+    en un material armado por una versión anterior, de las imágenes que usa."""
+    mat = _find_autoloader_material(obj)
+    if mat is None:
+        return {}
+    recorded = core.decode_channel_record(mat.get(core.CHANNEL_RECORD_KEY))
+    if recorded:
+        return recorded
+    paths = [bpy.path.abspath(n.image.filepath) for n in mat.node_tree.nodes
+             if n.type == 'TEX_IMAGE' and n.image and n.image.filepath] if mat.node_tree else []
+    return core.channels_from_files(paths, config["map_types"])
+
+
 def _socket(node: "bpy.types.Node", *names: str) -> Optional["bpy.types.NodeSocket"]:
     """Busca el primer input existente entre varios nombres candidatos —
     los nombres de los sockets del Principled BSDF cambiaron entre
@@ -590,6 +606,10 @@ def process_textures(obj_name: str, mat_basename: str, channel_files: Dict[str, 
             f"want them — true displacement also needs Cycles + adaptive "
             f"subdivision to look right).")
 
+    # Qué archivo fue a cada canal, para que el modo manual pueda sumar
+    # mapas a este material en vez de rearmarlo de cero.
+    mat[core.CHANNEL_RECORD_KEY] = core.encode_channel_record(channel_files)
+
     core.get_logger(_app_dir()).info(
         f"[TextureAutoloader] Material '{mat.name}' applied to {obj.name} "
         f"with {len(result['wired'])} of {len(channel_files)} channel(s) wired.")
@@ -624,6 +644,12 @@ def _on_match_mode_update(self, context):
 def _on_recursive_update(self, context):
     state = core.load_state(_app_dir())
     state["last_recursive"] = self.recursive
+    core.save_state(_app_dir(), state)
+
+
+def _on_manual_add_update(self, context):
+    state = core.load_state(_app_dir())
+    state["manual_add_to_existing"] = self.manual_add
     core.save_state(_app_dir(), state)
 
 
@@ -678,6 +704,12 @@ class TEXTUREAUTOLOADER_PG_properties(PropertyGroup):
         items=_naming_preset_items,
         update=_on_naming_preset_update,
     )
+    manual_add: BoolProperty(
+        name="Add to the maps already applied", default=True,
+        description=("On: the picked files are added to the object's current Texture "
+                     "Autoloader material and only replace a map of the same type. "
+                     "Off: the material is rebuilt with just the picked files"),
+        update=_on_manual_add_update)
     scan_info: StringProperty(name="Scan info", default="")
     match_status: StringProperty(name="Match status", default="")
 
@@ -1017,17 +1049,30 @@ class TEXTUREAUTOLOADER_OT_manual_apply(_TranslatedTooltip, Operator):
         if not file_paths:
             return {'CANCELLED'}
 
+        props = context.scene.texture_autoloader
         label = core.tex_base_name(os.path.basename(file_paths[0]), config["suffix_strip_list"])
         entry = core.build_entry_from_files(obj.name, label, file_paths, config, warn_fn=_warn)
         channel_files = {mid: ch["file"] for mid, ch in entry["channels"].items()}
+        kept: List[str] = []
+        if props.manual_add:
+            existing = existing_channel_files(obj, config)
+            channel_files, kept = core.merge_channel_files(existing, channel_files)
+            for map_id in kept:   # que el reporte muestre también lo que se mantuvo
+                entry["channels"][map_id] = {
+                    "enabled": True, "file": existing[map_id],
+                    "is_udim": "<UDIM>" in existing[map_id],
+                    "overridden": False, "ignored": []}
         try:
             entry["result"] = process_textures(obj.name, obj.name, channel_files, config)
             entry["status"] = "applied"
         except Exception as e:
             entry["status"], entry["error"] = "error", str(e)
 
-        text_name = _publish_report(
-            core.build_report([entry], context.scene.texture_autoloader.language))
+        report = core.build_report([entry], props.language)
+        if kept:
+            report += "\n" + core.tr(props.language, "report_kept_channels",
+                                      channels=", ".join(kept))
+        text_name = _publish_report(report)
         self.report({'WARNING'} if entry["unrecognized"] or entry["status"] == "error" else {'INFO'},
                     _t("report_in_text_editor", name=text_name))
         return {'FINISHED'}
@@ -1080,6 +1125,7 @@ class TEXTUREAUTOLOADER_PT_main(Panel):
         box = layout.box()
         box.label(text="◆  " + core.tr(L, "section_manual"))
         _wrapped_label(box, core.tr(L, "section_manual_desc"))
+        box.prop(props, "manual_add", text=core.tr(L, "manual_add_to_existing"))
         box.operator(TEXTUREAUTOLOADER_OT_manual_apply.bl_idname,
                      text=core.tr(L, "btn_manual_apply"))
 
@@ -1224,6 +1270,7 @@ def register():
             props.threshold = state.get("last_threshold", config.get("match_threshold", 0.60))
             props.match_mode = state.get("last_match_mode", config.get("match_mode", "object_name"))
             props.recursive = bool(state.get("last_recursive", False))
+            props.manual_add = bool(state.get("manual_add_to_existing", True))
             preset = core.apply_naming_preset(
                 config, state.get("last_naming_preset", config.get("naming_preset")),
                 warn_fn=_warn)["naming_preset"]

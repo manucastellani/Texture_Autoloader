@@ -69,6 +69,7 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "section_manual": "MANUAL",
         "section_manual_desc": "Select an object and choose the texture files one by one.",
         "btn_manual_apply": "SELECT FILES AND APPLY",
+        "manual_add_to_existing": "Add to the maps already applied",
         "section_autoloader": "AUTO-LOADER",
         "section_autoloader_desc": (
             "Scan a folder, match meshes to texture sets by name, and apply in "
@@ -177,6 +178,11 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "tip_apply_all": "Wire a Principled BSDF for every matched object in the batch",
         "tip_show_report": "Show the ✔/✘ report of the last run",
         "tip_manual_apply": "Pick texture files by hand and apply them to the active object",
+        "tip_manual_add_to_existing": (
+            "On: the files you pick are added to the object's current Texture Autoloader "
+            "material, and only replace a map of the same type. Off: the material is "
+            "rebuilt with just the files you pick"),
+        "report_kept_channels": "Kept from the previous material: {channels}",
         # ── Settings: render engine (Maya) ──
         "render_engine_label": "RENDER ENGINE",
         "render_engine_title": "Render engine",
@@ -214,6 +220,7 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "section_manual": "MANUAL",
         "section_manual_desc": "Seleccioná un objeto y elegí los archivos de textura individualmente.",
         "btn_manual_apply": "SELECCIONAR ARCHIVOS  Y  APLICAR",
+        "manual_add_to_existing": "Sumar a los mapas ya aplicados",
         "section_autoloader": "AUTO-LOADER",
         "section_autoloader_desc": (
             "Escaneá una carpeta, empareja meshes por nombre y aplicá en batch. "
@@ -320,6 +327,11 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "tip_apply_all": "Cablear un Principled BSDF para cada objeto emparejado del batch",
         "tip_show_report": "Ver el reporte ✔/✘ de la última corrida",
         "tip_manual_apply": "Elegir archivos de textura a mano y aplicarlos al objeto activo",
+        "tip_manual_add_to_existing": (
+            "Activado: los archivos que elijas se suman al material de Texture Autoloader "
+            "que ya tiene el objeto, y solo reemplazan un mapa del mismo tipo. Desactivado: "
+            "el material se rearma solo con los archivos que elijas"),
+        "report_kept_channels": "Se mantuvieron del material anterior: {channels}",
         # ── Configuración: motor de render (Maya) ──
         "render_engine_label": "MOTOR DE RENDER",
         "render_engine_title": "Motor de render",
@@ -1104,6 +1116,55 @@ def resolve_channel_files(buckets: Dict[str, List[str]], config: Dict[str, Any],
 
 
 # ══════════════════════════════════════════════════════════════
+#  MODO MANUAL: SUMAR A LO YA APLICADO
+# ══════════════════════════════════════════════════════════════
+
+# Where the front-ends record which file went to each channel on a material
+# they built (a JSON {map_id: path}): a custom property in Blender, a string
+# attribute in Maya. It's what lets the manual mode add a map instead of
+# rebuilding the material with only the new files.
+CHANNEL_RECORD_KEY = "texture_autoloader_channels"
+
+
+def encode_channel_record(channel_files: Dict[str, str]) -> str:
+    return json.dumps(channel_files, sort_keys=True)
+
+
+def decode_channel_record(text: Any) -> Dict[str, str]:
+    """{map_id: path} from a recorded string; {} for anything unreadable."""
+    try:
+        data = json.loads(text) if isinstance(text, str) else None
+    except ValueError:
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {str(k): v for k, v in data.items() if isinstance(v, str) and v}
+
+
+def channels_from_files(file_paths: List[str],
+                        map_types: List[Dict[str, Any]]) -> Dict[str, str]:
+    """{map_id: path} for a material built before the channel record
+    existed: each texture it uses is classified by name, first one wins."""
+    channels: Dict[str, str] = {}
+    for fp in file_paths:
+        map_id = classify_map_type(fp, map_types)
+        if map_id and map_id not in channels:
+            channels[map_id] = fp
+    return channels
+
+
+def merge_channel_files(existing: Dict[str, str], added: Dict[str, str]
+                        ) -> Tuple[Dict[str, str], List[str]]:
+    """What the material ends up with when the manual mode ADDS files:
+    everything it already had, plus the new files; a new file replaces only
+    the map of its own type. Returns (merged, ids kept from `existing`)."""
+    merged = dict(existing)
+    merged.update(added)
+    kept = sorted(mid for mid in existing if mid not in added)
+    return merged, kept
+
+
+# ══════════════════════════════════════════════════════════════
 #  PACKED MAPS (ORM) y convención del normal
 # ══════════════════════════════════════════════════════════════
 
@@ -1867,6 +1928,22 @@ def _get_assigned_material_name(obj: "bpy.types.Object") -> Optional[str]:
     return None
 
 
+def existing_channel_files(obj: "bpy.types.Object",
+                           config: Dict[str, Any]) -> Dict[str, str]:
+    """{map_id: path} del material de Texture Autoloader que ya tiene el
+    objeto ({} si no tiene). Lo lee del registro que deja process_textures;
+    en un material armado por una versión anterior, de las imágenes que usa."""
+    mat = _find_autoloader_material(obj)
+    if mat is None:
+        return {}
+    recorded = decode_channel_record(mat.get(CHANNEL_RECORD_KEY))
+    if recorded:
+        return recorded
+    paths = [bpy.path.abspath(n.image.filepath) for n in mat.node_tree.nodes
+             if n.type == 'TEX_IMAGE' and n.image and n.image.filepath] if mat.node_tree else []
+    return channels_from_files(paths, config["map_types"])
+
+
 def _socket(node: "bpy.types.Node", *names: str) -> Optional["bpy.types.NodeSocket"]:
     """Busca el primer input existente entre varios nombres candidatos —
     los nombres de los sockets del Principled BSDF cambiaron entre
@@ -2223,6 +2300,10 @@ def process_textures(obj_name: str, mat_basename: str, channel_files: Dict[str, 
             f"want them — true displacement also needs Cycles + adaptive "
             f"subdivision to look right).")
 
+    # Qué archivo fue a cada canal, para que el modo manual pueda sumar
+    # mapas a este material en vez de rearmarlo de cero.
+    mat[CHANNEL_RECORD_KEY] = encode_channel_record(channel_files)
+
     get_logger(_app_dir()).info(
         f"[TextureAutoloader] Material '{mat.name}' applied to {obj.name} "
         f"with {len(result['wired'])} of {len(channel_files)} channel(s) wired.")
@@ -2257,6 +2338,12 @@ def _on_match_mode_update(self, context):
 def _on_recursive_update(self, context):
     state = load_state(_app_dir())
     state["last_recursive"] = self.recursive
+    save_state(_app_dir(), state)
+
+
+def _on_manual_add_update(self, context):
+    state = load_state(_app_dir())
+    state["manual_add_to_existing"] = self.manual_add
     save_state(_app_dir(), state)
 
 
@@ -2311,6 +2398,12 @@ class TEXTUREAUTOLOADER_PG_properties(PropertyGroup):
         items=_naming_preset_items,
         update=_on_naming_preset_update,
     )
+    manual_add: BoolProperty(
+        name="Add to the maps already applied", default=True,
+        description=("On: the picked files are added to the object's current Texture "
+                     "Autoloader material and only replace a map of the same type. "
+                     "Off: the material is rebuilt with just the picked files"),
+        update=_on_manual_add_update)
     scan_info: StringProperty(name="Scan info", default="")
     match_status: StringProperty(name="Match status", default="")
 
@@ -2650,17 +2743,30 @@ class TEXTUREAUTOLOADER_OT_manual_apply(_TranslatedTooltip, Operator):
         if not file_paths:
             return {'CANCELLED'}
 
+        props = context.scene.texture_autoloader
         label = tex_base_name(os.path.basename(file_paths[0]), config["suffix_strip_list"])
         entry = build_entry_from_files(obj.name, label, file_paths, config, warn_fn=_warn)
         channel_files = {mid: ch["file"] for mid, ch in entry["channels"].items()}
+        kept: List[str] = []
+        if props.manual_add:
+            existing = existing_channel_files(obj, config)
+            channel_files, kept = merge_channel_files(existing, channel_files)
+            for map_id in kept:   # que el reporte muestre también lo que se mantuvo
+                entry["channels"][map_id] = {
+                    "enabled": True, "file": existing[map_id],
+                    "is_udim": "<UDIM>" in existing[map_id],
+                    "overridden": False, "ignored": []}
         try:
             entry["result"] = process_textures(obj.name, obj.name, channel_files, config)
             entry["status"] = "applied"
         except Exception as e:
             entry["status"], entry["error"] = "error", str(e)
 
-        text_name = _publish_report(
-            build_report([entry], context.scene.texture_autoloader.language))
+        report = build_report([entry], props.language)
+        if kept:
+            report += "\n" + tr(props.language, "report_kept_channels",
+                                      channels=", ".join(kept))
+        text_name = _publish_report(report)
         self.report({'WARNING'} if entry["unrecognized"] or entry["status"] == "error" else {'INFO'},
                     _t("report_in_text_editor", name=text_name))
         return {'FINISHED'}
@@ -2713,6 +2819,7 @@ class TEXTUREAUTOLOADER_PT_main(Panel):
         box = layout.box()
         box.label(text="◆  " + tr(L, "section_manual"))
         _wrapped_label(box, tr(L, "section_manual_desc"))
+        box.prop(props, "manual_add", text=tr(L, "manual_add_to_existing"))
         box.operator(TEXTUREAUTOLOADER_OT_manual_apply.bl_idname,
                      text=tr(L, "btn_manual_apply"))
 
@@ -2857,6 +2964,7 @@ def register():
             props.threshold = state.get("last_threshold", config.get("match_threshold", 0.60))
             props.match_mode = state.get("last_match_mode", config.get("match_mode", "object_name"))
             props.recursive = bool(state.get("last_recursive", False))
+            props.manual_add = bool(state.get("manual_add_to_existing", True))
             preset = apply_naming_preset(
                 config, state.get("last_naming_preset", config.get("naming_preset")),
                 warn_fn=_warn)["naming_preset"]
