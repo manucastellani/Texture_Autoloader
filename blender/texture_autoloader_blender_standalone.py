@@ -1877,7 +1877,11 @@ def _warn(message: str) -> None:
 
 
 def _log_print(message: str) -> None:
-    print(message)
+    try:
+        print(message)
+    except UnicodeEncodeError:   # consola de Windows en cp1252: ✔ / → no entran
+        encoding = getattr(sys.stdout, "encoding", None) or "ascii"
+        print(message.encode(encoding, "backslashreplace").decode(encoding))
     try:
         get_logger(_app_dir()).info(message)
     except Exception:

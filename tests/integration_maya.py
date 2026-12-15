@@ -297,8 +297,9 @@ def check_packed_orm(ta, tmp, config):
         "aiFlipG", node=bump, exists=True) else None
     check(flip in (True, 1), "the DirectX normal's green is flipped on the bump2d (aiFlipG=%s)"
           % flip)
-    record = ta.core.decode_channel_record(
-        cmds.getAttr("%s.%s" % (shader, ta.core.CHANNEL_RECORD_KEY)))
+    core = getattr(ta, "core", ta)   # the single-file build inlines the core
+    record = core.decode_channel_record(
+        cmds.getAttr("%s.%s" % (shader, core.CHANNEL_RECORD_KEY)))
     check(set(record) == {"baseColor", "normal", "orm"},
           "the shader records which file went to each channel (%s)" % sorted(record))
 

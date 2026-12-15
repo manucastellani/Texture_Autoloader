@@ -212,10 +212,21 @@ def _warn(message: str) -> None:
         pass
 
 
+def _safe_print(message: str) -> None:
+    """print() que no se cae en una consola cp1252 (mayapy, Maya en batch):
+    el reporte lleva ✔ / → y antes tiraba UnicodeEncodeError después de
+    haber aplicado el material."""
+    try:
+        print(message)
+    except UnicodeEncodeError:
+        encoding = getattr(sys.stdout, "encoding", None) or "ascii"
+        print(message.encode(encoding, "backslashreplace").decode(encoding))
+
+
 def _log_print(message: str) -> None:
     """Como print(), pero además registra el mensaje en
     texture_autoloader.log a nivel INFO."""
-    print(message)
+    _safe_print(message)
     try:
         core.get_logger(_app_dir()).info(message)
     except Exception:
