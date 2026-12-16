@@ -212,10 +212,21 @@ def _warn(message: str) -> None:
         pass
 
 
+def _safe_print(message: str) -> None:
+    """print() que no se cae en una consola cp1252 (mayapy, Maya en batch):
+    el reporte lleva ✔ / → y antes tiraba UnicodeEncodeError después de
+    haber aplicado el material."""
+    try:
+        print(message)
+    except UnicodeEncodeError:
+        encoding = getattr(sys.stdout, "encoding", None) or "ascii"
+        print(message.encode(encoding, "backslashreplace").decode(encoding))
+
+
 def _log_print(message: str) -> None:
     """Como print(), pero además registra el mensaje en
     texture_autoloader.log a nivel INFO."""
-    print(message)
+    _safe_print(message)
     try:
         core.get_logger(_app_dir()).info(message)
     except Exception:
@@ -291,6 +302,37 @@ def _find_autoloader_shader(obj: str) -> Optional[str]:
 
 def has_autoloader_material(obj: str) -> bool:
     return _find_autoloader_shader(obj) is not None
+
+
+def _record_channels(mat_name: str, channel_files: Dict[str, str]) -> None:
+    """Deja en el shader qué archivo fue a cada canal (ver
+    core.CHANNEL_RECORD_KEY), para que el modo manual pueda sumarle mapas."""
+    attr = core.CHANNEL_RECORD_KEY
+    try:
+        if not _has_attr(mat_name, attr):
+            cmds.addAttr(mat_name, longName=attr, dataType="string")
+        cmds.setAttr(f"{mat_name}.{attr}", core.encode_channel_record(channel_files),
+                     type="string")
+    except Exception as e:
+        _warn(f"[TextureAutoloader] Could not record the channels on {mat_name}: {e}")
+
+
+def existing_channel_files(obj: str, config: Dict[str, Any]) -> Dict[str, str]:
+    """{map_id: path} del material de Texture Autoloader que ya tiene el
+    objeto ({} si no tiene): del registro del shader o, en uno armado por
+    una versión anterior, de los nodos file de su historia."""
+    shader = _find_autoloader_shader(obj)
+    if not shader:
+        return {}
+    attr = core.CHANNEL_RECORD_KEY
+    if _has_attr(shader, attr):
+        recorded = core.decode_channel_record(cmds.getAttr(f"{shader}.{attr}"))
+        if recorded:
+            return recorded
+    paths = [cmds.getAttr(f"{node}.fileTextureName")
+             for node in (cmds.listHistory(shader, pruneDagObjects=True) or [])
+             if cmds.nodeType(node) == "file"]
+    return core.channels_from_files([p for p in paths if p], config["map_types"])
 
 
 def _get_assigned_material_name(obj: str) -> Optional[str]:
@@ -508,6 +550,71 @@ def _wire_channel(engine: str, map_id: str, file_node: str, mat_name: str, sg_na
     return None
 
 
+def _wire_packed(mt: Dict[str, Any], representative: str, is_udim: bool,
+                 resolved: Dict[str, Tuple[str, bool]], template: Dict[str, Any],
+                 mat_name: str, created_nodes: Dict[str, str],
+                 result: Dict[str, Any]) -> None:
+    """ORM empaquetado: un solo nodo file, y cada canal de color (R = AO,
+    G = roughness, B = metallic) a su atributo del shader. Un canal cuyo
+    mapa dedicado también está en el set se deja a ese mapa
+    (core.packed_targets). El AO queda en created_nodes como
+    "<file>.outColorR" para el multiplicador de más abajo."""
+    map_id = mt["id"]
+    targets = core.packed_targets(map_id, {mid: fp for mid, (fp, _u) in resolved.items()
+                                           if mid != map_id})
+    if not targets:
+        result["skipped"][map_id] = {"reason": "packed_superseded"}
+        return
+    try:
+        stem = os.path.splitext(os.path.basename(representative))[0]
+        fn = create_texture_node(representative, f"{stem}_{map_id}")
+        if is_udim:
+            try:
+                cmds.setAttr(f"{fn}.uvTilingMode", 3)  # UDIM (Mari)
+            except Exception:
+                pass
+        apply_color_space(fn, mt["color_space"], is_raw=mt["raw"])
+        for channel, target in targets:
+            if target == "ao":
+                created_nodes["ao"] = f"{fn}.outColor{channel}"
+                continue
+            spec = template["channels"].get(target) or {}
+            attr = spec.get("attr")
+            if attr and _has_attr(mat_name, attr):
+                _set_attrs(mat_name, spec.get("set", {}))
+                cmds.connectAttr(f"{fn}.outColor{channel}", f"{mat_name}.{attr}", force=True)
+        result["wired"][map_id] = representative
+    except Exception as e:
+        _warn(f"Error procesando mapa '{map_id}': {e}")
+        result["failed"][map_id] = str(e)
+
+
+# Atributos que invierten el verde de un normal map en el nodo intermedio de
+# cada motor. Solo se setean si existen (_set_attrs), así que un nombre que
+# no exista en tu versión del renderer termina en el aviso de abajo.
+_FLIP_GREEN_ATTRS = {"bump2d": "aiFlipG", "RedshiftBumpMap": "flipY"}
+
+
+def _flip_normal_green(template: Dict[str, Any], mat_name: str, obj: str) -> None:
+    """Normal DirectX (Y-) en un DCC OpenGL: invierte el verde en el nodo
+    que lee el normal. Si el motor no tiene cómo, avisa en vez de dejar el
+    relieve al revés en silencio."""
+    spec = template["channels"].get("normal", {})
+    helper_type = spec.get("node")
+    flip_attr = _FLIP_GREEN_ATTRS.get(helper_type or "")
+    helpers: List[str] = []
+    if spec.get("attr") and _has_attr(mat_name, spec["attr"]):
+        helpers = cmds.listConnections(f"{mat_name}.{spec['attr']}", source=True,
+                                       destination=False) or []
+    for helper in helpers:
+        if flip_attr and _has_attr(helper, flip_attr):
+            cmds.setAttr(f"{helper}.{flip_attr}", 1)
+            return
+    _warn(f"[TextureAutoloader] {obj.split('|')[-1]}: the normal map looks DirectX "
+          f"(Unreal-style export) and {template['shader']} has no green-flip option "
+          f"here — set normal_format to 'opengl' or re-export the normal as OpenGL.")
+
+
 def get_selected_mesh() -> Optional[str]:
     selection = cmds.ls(selection=True)
     if not selection:
@@ -518,8 +625,12 @@ def get_selected_mesh() -> Optional[str]:
 
 def load_textures_and_apply(config: Optional[Dict[str, Any]] = None,
                             language: str = core.DEFAULT_LANGUAGE,
-                            engine: Optional[str] = None) -> Optional[str]:
+                            engine: Optional[str] = None,
+                            add_to_existing: bool = False) -> Optional[str]:
     """Modo manual: aplica archivos elegidos a mano al objeto seleccionado.
+    Con `add_to_existing`, los suma al material que ya armó esta herramienta
+    (un archivo nuevo solo reemplaza el mapa de su mismo tipo) en vez de
+    rearmarlo con esos archivos solos.
     Devuelve el reporte ✔/✘ (o None si se canceló la selección)."""
     config = config or _load_config()
     selected_obj = get_selected_mesh()
@@ -536,6 +647,14 @@ def load_textures_and_apply(config: Optional[Dict[str, Any]] = None,
     label = core.tex_base_name(os.path.basename(file_paths[0]), config["suffix_strip_list"])
     entry = core.build_entry_from_files(selected_obj, label, file_paths, config, warn_fn=_warn)
     channel_files = {mid: ch["file"] for mid, ch in entry["channels"].items()}
+    kept: List[str] = []
+    if add_to_existing:
+        existing = existing_channel_files(selected_obj, config)
+        channel_files, kept = core.merge_channel_files(existing, channel_files)
+        for map_id in kept:   # que el reporte muestre también lo que se mantuvo
+            entry["channels"][map_id] = {
+                "enabled": True, "file": existing[map_id],
+                "is_udim": "<UDIM>" in existing[map_id], "overridden": False, "ignored": []}
     cmds.undoInfo(openChunk=True)
     try:
         entry["result"] = process_textures(
@@ -549,6 +668,8 @@ def load_textures_and_apply(config: Optional[Dict[str, Any]] = None,
         cmds.undoInfo(closeChunk=True)
 
     report = core.build_report([entry], language)
+    if kept:
+        report += "\n" + core.tr(language, "report_kept_channels", channels=", ".join(kept))
     _log_print(report)
     return report
 
@@ -614,6 +735,11 @@ def process_textures(file_paths: Optional[List[str]], selected_obj: str,
             result["skipped"]["displacement"] = {"reason": "displacement_off"}
             continue
 
+        if mt["id"] in core.PACKED_LAYOUTS:
+            _wire_packed(mt, representative, is_udim, resolved, template, mat_name,
+                         created_nodes, result)
+            continue
+
         if mt["id"] != "ao" and mt["id"] not in template["channels"]:
             # Un map type agregado a mano en el config (algo que el README
             # invita a hacer) para el que este motor no tiene regla: se
@@ -646,7 +772,12 @@ def process_textures(file_paths: Optional[List[str]], selected_obj: str,
             _warn(f"Error procesando mapa '{mt['id']}': {e}")
             result["failed"][mt["id"]] = str(e)
 
-    # Post-proceso: AO × BaseColor (multiplyDivide: lo entienden los tres motores)
+    if "normal" in result["wired"] and core.normal_is_directx(
+            resolved["normal"][0], {mid: fp for mid, (fp, _u) in resolved.items()}, config):
+        _flip_normal_green(template, mat_name, selected_obj)
+
+    # Post-proceso: AO × BaseColor (multiplyDivide: lo entienden los tres motores).
+    # El AO puede venir de su propio mapa (outColor) o del R de un ORM.
     if "ao" in created_nodes:
         target = template["channels"]["ao"]["multiply_into"]
         base_attr = template["channels"][target]["attr"]
@@ -662,9 +793,14 @@ def process_textures(file_paths: Optional[List[str]], selected_obj: str,
                 cmds.setAttr(f"{mult}.input1X", 1.0)
                 cmds.setAttr(f"{mult}.input1Y", 1.0)
                 cmds.setAttr(f"{mult}.input1Z", 1.0)
-            cmds.connectAttr(f"{ao_node}.outColor", f"{mult}.input2", force=True)
+            if ao_node.endswith(".outColorR"):
+                for axis in "XYZ":
+                    cmds.connectAttr(ao_node, f"{mult}.input2{axis}", force=True)
+            else:
+                cmds.connectAttr(f"{ao_node}.outColor", f"{mult}.input2", force=True)
             cmds.connectAttr(f"{mult}.output", f"{mat_name}.{base_attr}", force=True)
-            result["wired"]["ao"] = resolved["ao"][0]
+            if "ao" in resolved:   # un AO sacado del ORM ya figura como "orm"
+                result["wired"]["ao"] = resolved["ao"][0]
         except Exception as e:
             _warn(f"Error configurando multiplicador de AO: {e}")
             result["failed"]["ao"] = str(e)
@@ -681,6 +817,8 @@ def process_textures(file_paths: Optional[List[str]], selected_obj: str,
         _warn(
             f"[TextureAutoloader] {len(unmatched)} unrecognized file(s), NOT wired, "
             f"on {selected_obj.split('|')[-1]}: {names}")
+
+    _record_channels(mat_name, {mid: fp for mid, (fp, _u) in resolved.items()})
 
     core.get_logger(_app_dir()).info(
         f"[TextureAutoloader] Material '{mat_name}' applied to {selected_obj.split('|')[-1]} "
@@ -969,6 +1107,44 @@ QMessageBox, QProgressDialog, QInputDialog, QFileDialog {
     background-color: #16171D;
     color: #ECEDF2;
 }
+QCheckBox {
+    color: #ECEDF2;
+    spacing: 8px;
+}
+/* ── Selector con filtro (reasignar set / tipo de mapa) ─────── */
+QDialog#FilterPickDialog {
+    background-color: #16171D;
+    color: #ECEDF2;
+}
+QDialog#FilterPickDialog QLabel {
+    color: #C7C9D6;
+}
+QDialog#FilterPickDialog QLineEdit {
+    background-color: #21222B;
+    border: 1px solid #2A2C38;
+    border-radius: 8px;
+    padding: 6px 8px;
+    color: #ECEDF2;
+}
+QDialog#FilterPickDialog QLineEdit:focus {
+    border: 1px solid #8B5CF6;
+}
+QDialog#FilterPickDialog QListWidget {
+    background-color: #101116;
+    border: 1px solid #24252E;
+    border-radius: 10px;
+    color: #C7C9D6;
+    padding: 4px;
+    outline: none;
+}
+QDialog#FilterPickDialog QListWidget::item {
+    padding: 5px 6px;
+    border-radius: 6px;
+}
+QDialog#FilterPickDialog QListWidget::item:selected {
+    background-color: #2A2C38;
+    color: #ECEDF2;
+}
 QProgressBar {
     background-color: #21222B;
     border: none;
@@ -989,6 +1165,71 @@ QLabel#Footer {
     background: transparent;
 }
 """
+
+
+def _run_dialog(dialog: "QtWidgets.QDialog") -> bool:
+    """exec() en PySide6, exec_() en PySide2 (Maya 2022-2024)."""
+    run = dialog.exec if hasattr(dialog, "exec") else dialog.exec_
+    return run() == QtWidgets.QDialog.Accepted
+
+
+class FilterPickDialog(QtWidgets.QDialog):
+    """Lista para elegir un item que se filtra escribiendo arriba (reemplaza
+    al combo de QInputDialog, que con muchos sets había que recorrer entero).
+    `pinned` queda siempre primero, sin filtrar (ej. "— Sin asignar —")."""
+
+    def __init__(self, parent, title: str, label: str, options: List[str],
+                 current: Optional[str] = None, pinned: Optional[str] = None,
+                 placeholder: str = ""):
+        super().__init__(parent)
+        self.setObjectName("FilterPickDialog")
+        # Hereda la hoja de estilo del panel si tiene padre; sin padre
+        # (o en un Maya con paleta clara) se la pone explícitamente.
+        self.setStyleSheet(_STYLESHEET)
+        self.setWindowTitle(title)
+        self.setMinimumSize(380, 420)
+        self.options = list(options)
+        self.pinned = pinned
+        lay = QtWidgets.QVBoxLayout(self)
+        lay.addWidget(QtWidgets.QLabel(label))
+        self.edit_filter = QtWidgets.QLineEdit()
+        self.edit_filter.setPlaceholderText(placeholder)
+        self.edit_filter.setClearButtonEnabled(True)
+        lay.addWidget(self.edit_filter)
+        self.list_options = QtWidgets.QListWidget()
+        lay.addWidget(self.list_options, 1)
+        buttons = QtWidgets.QDialogButtonBox(
+            QtWidgets.QDialogButtonBox.Ok | QtWidgets.QDialogButtonBox.Cancel)
+        buttons.accepted.connect(self.accept)
+        buttons.rejected.connect(self.reject)
+        lay.addWidget(buttons)
+        self.edit_filter.textChanged.connect(self._refill)
+        self.edit_filter.returnPressed.connect(self.accept)
+        self.list_options.itemDoubleClicked.connect(lambda _item: self.accept())
+        self._refill("")
+        if current is not None:
+            found = self.list_options.findItems(current, QtCore.Qt.MatchExactly)
+            if found:
+                self.list_options.setCurrentItem(found[0])
+        self.edit_filter.setFocus()
+
+    def _refill(self, text: str) -> None:
+        self.list_options.clear()
+        shown = core.filter_names(self.options, text)
+        if self.pinned is not None:
+            shown = [self.pinned] + [o for o in shown if o != self.pinned]
+        self.list_options.addItems(shown)
+        # Con un filtro escrito, Enter elige el primer resultado real; si no
+        # hay ninguno, no queda nada elegido (Enter no desasigna por accidente).
+        filtering = bool(text.strip()) and self.pinned is not None
+        if filtering:
+            self.list_options.setCurrentRow(1 if len(shown) > 1 else -1)
+        elif shown:
+            self.list_options.setCurrentRow(0)
+
+    def choice(self) -> Optional[str]:
+        item = self.list_options.currentItem()
+        return item.text() if item else None
 
 
 class TextureAutoloaderDialog(QtWidgets.QDialog):
@@ -1110,6 +1351,8 @@ class TextureAutoloaderDialog(QtWidgets.QDialog):
 
         self.lbl_manual_tag.setText("◆  " + self._t("section_manual"))
         self.lbl_manual_desc.setText(self._t("section_manual_desc"))
+        self.chk_manual_add.setText(self._t("manual_add_to_existing"))
+        self.chk_manual_add.setToolTip(self._t("tip_manual_add_to_existing"))
         self.btn_manual_apply.setText(self._t("btn_manual_apply"))
 
         self.lbl_auto_tag.setText("✦  " + self._t("section_autoloader"))
@@ -1132,6 +1375,8 @@ class TextureAutoloaderDialog(QtWidgets.QDialog):
         self.btn_match.setText(self._t("btn_smart_match"))
         self.lbl_preview.setText(self._t("preview_label"))
         self.btn_remove.setText(self._t("btn_remove_selected"))
+        self.btn_add_map.setText(self._t("btn_add_map"))
+        self.btn_add_map.setToolTip(self._t("tip_add_channel"))
         self.btn_apply.setText(self._t("btn_apply_all"))
         self.lbl_footer.setText(self._t("footer"))
         self._refresh_match_status()
@@ -1254,6 +1499,11 @@ class TextureAutoloaderDialog(QtWidgets.QDialog):
         self.lbl_manual_desc.setProperty("class", "SectionDesc")
         self.lbl_manual_desc.setWordWrap(True)
         lay.addWidget(self.lbl_manual_desc)
+
+        self.chk_manual_add = QtWidgets.QCheckBox()
+        self.chk_manual_add.setChecked(bool(self.state.get("manual_add_to_existing", True)))
+        self.chk_manual_add.toggled.connect(self._on_toggle_manual_add)
+        lay.addWidget(self.chk_manual_add)
 
         self.btn_manual_apply = QtWidgets.QPushButton()
         self.btn_manual_apply.setObjectName("BtnManual")
@@ -1393,6 +1643,11 @@ class TextureAutoloaderDialog(QtWidgets.QDialog):
 
         remove_row = QtWidgets.QHBoxLayout()
         remove_row.addStretch(1)
+        self.btn_add_map = QtWidgets.QPushButton()
+        self.btn_add_map.setObjectName("BtnBrowse")
+        self.btn_add_map.setCursor(QtCore.Qt.PointingHandCursor)
+        self.btn_add_map.clicked.connect(self._on_add_map)
+        remove_row.addWidget(self.btn_add_map)
         self.btn_remove = QtWidgets.QPushButton()
         self.btn_remove.setObjectName("BtnBrowse")
         self.btn_remove.setCursor(QtCore.Qt.PointingHandCursor)
@@ -1451,8 +1706,8 @@ class TextureAutoloaderDialog(QtWidgets.QDialog):
     def _make_channel_item(self, parent: QtWidgets.QTreeWidgetItem, match_idx: int,
                             map_id: str, ch: Dict[str, Any]) -> QtWidgets.QTreeWidgetItem:
         fname = os.path.basename(ch["file"])
-        tag = self._t("overridden_tag") if ch["overridden"] else (
-            self._t("udim_tag") if ch["is_udim"] else "")
+        tag_key = core.channel_tag_key(ch)
+        tag = self._t(tag_key) if tag_key else ""
         child = QtWidgets.QTreeWidgetItem([f"      {map_id:<12}  {fname}{tag}"])
         child.setData(0, QtCore.Qt.UserRole, (match_idx, map_id))
         child.setFlags(child.flags() | QtCore.Qt.ItemIsUserCheckable)
@@ -1501,7 +1756,8 @@ class TextureAutoloaderDialog(QtWidgets.QDialog):
     def _on_manual_apply(self) -> None:
         if not self._ensure_engine_ready():
             return
-        report = load_textures_and_apply(self._cfg(), self.language, engine=self.render_engine)
+        report = load_textures_and_apply(self._cfg(), self.language, engine=self.render_engine,
+                                         add_to_existing=self.chk_manual_add.isChecked())
         if report:
             self._show_report_dialog(report)
 
@@ -1510,6 +1766,10 @@ class TextureAutoloaderDialog(QtWidgets.QDialog):
         if not folder:
             return
         self._set_folder(folder)
+
+    def _on_toggle_manual_add(self, checked: bool) -> None:
+        self.state["manual_add_to_existing"] = checked
+        self._persist_state()
 
     def _on_toggle_recursive(self, checked: bool) -> None:
         self.btn_recursive.setText(self._t("btn_recursive") + ("  ✓" if checked else ""))
@@ -1672,16 +1932,51 @@ class TextureAutoloaderDialog(QtWidgets.QDialog):
         if suggested in self.tex_map:
             current = suggested
 
-        choice, ok = QtWidgets.QInputDialog.getItem(
-            self, self._t("dialog_reassign_title"),
-            f"{m['obj'].split('|')[-1]}:", options,
-            options.index(current), editable=False)
-        if not ok:
+        dialog = FilterPickDialog(
+            self, self._t("dialog_reassign_title"), f"{m['obj'].split('|')[-1]}:",
+            core.sets_for_reassign(m, self.tex_map, self._cfg()), current=current,
+            pinned=none_label, placeholder=self._t("filter_placeholder"))
+        if not _run_dialog(dialog) or not dialog.choice():
             return
+        choice = dialog.choice()
 
         new_base = None if choice == none_label else choice
         core.reassign_match(self.matches, match_idx, new_base, self.tex_map,
                             self._cfg(), warn_fn=_warn)
+        self._populate_tree()
+
+    def _selected_match_index(self) -> Optional[int]:
+        """El objeto de la fila seleccionada (o el dueño del canal seleccionado)."""
+        for item in self.tree_matches.selectedItems():
+            data = item.data(0, QtCore.Qt.UserRole)
+            idx = data[0] if isinstance(data, tuple) else data
+            if idx is not None:
+                return idx
+        return None
+
+    def _on_add_map(self) -> None:
+        match_idx = self._selected_match_index()
+        if match_idx is None:
+            _warn(self._t("msg_select_to_add_map"))
+            return
+        m = self.matches[match_idx]
+        new_file, _filter = QtWidgets.QFileDialog.getOpenFileName(
+            self, self._t("dialog_add_map_title", obj=m["obj"].split("|")[-1]),
+            self.folder or "",
+            "Images (*.png *.jpg *.jpeg *.tga *.exr *.tif *.tiff *.hdr *.bmp)")
+        if not new_file:
+            return
+        config = self._cfg()
+        if core.add_channel_to_match(m, new_file, config) is None:
+            # El nombre no dice qué mapa es: que lo elija el usuario.
+            types = [mt["id"] for mt in config["map_types"]]
+            dialog = FilterPickDialog(
+                self, self._t("dialog_add_map_title", obj=m["obj"].split("|")[-1]),
+                f"{os.path.basename(new_file)}\n{self._t('dialog_add_map_type')}", types,
+                placeholder=self._t("filter_placeholder"))
+            if not _run_dialog(dialog) or not dialog.choice():
+                return
+            core.add_channel_to_match(m, new_file, config, map_id=dialog.choice())
         self._populate_tree()
 
     def _on_edit_channel(self, match_idx: int, map_id: str) -> None:

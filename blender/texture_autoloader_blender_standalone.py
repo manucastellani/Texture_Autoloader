@@ -69,6 +69,7 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "section_manual": "MANUAL",
         "section_manual_desc": "Select an object and choose the texture files one by one.",
         "btn_manual_apply": "SELECT FILES AND APPLY",
+        "manual_add_to_existing": "Add to the maps already applied",
         "section_autoloader": "AUTO-LOADER",
         "section_autoloader_desc": (
             "Scan a folder, match meshes to texture sets by name, and apply in "
@@ -98,10 +99,20 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "btn_smart_match": "◉  SMART MATCH",
         "preview_label": "PREVIEW  (double-click = reassign / replace)",
         "btn_remove_selected": "REMOVE SELECTED",
+        "btn_add_map": "+  ADD MAP",
+        "msg_select_to_add_map": "Select an object in the preview to add a map to it.",
         "btn_apply_all": "▶  APPLY TO ALL MATCHES",
         "no_match": "NO MATCH",
         "udim_tag": "  (UDIM)",
         "overridden_tag": "  (manually replaced)",
+        "added_tag": "  (added by hand)",
+        "map_type_auto": "Detect from the name",
+        "dialog_add_map_title": "Add map to {obj}",
+        "dialog_add_map_type": "Map type:",
+        "msg_unknown_map_type": (
+            "Couldn't tell which map {file} is from its name — pick the map type "
+            "and add it again."),
+        "filter_placeholder": "Type to filter...",
         "match_status": "{matched} / {total} objects matched",
         "msg_select_object": "Select an object first.",
         "msg_select_meshes": "Select one or more meshes first.",
@@ -142,6 +153,8 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "report_reason_udim_unsupported": "UDIM isn't supported here yet",
         "report_reason_not_wired": "not wired",
         "report_reason_duplicate": "ignored, another {map_id} file is used",
+        "report_reason_packed_superseded": (
+            "ignored, the set has its own AO / roughness / metallic maps"),
         "report_reason_unknown": "not used",
         "report_status_cancelled": "not applied (batch cancelled)",
         "report_status_no_channels": "not applied (all channels disabled)",
@@ -172,9 +185,17 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
                             "anything in the scene",
         "tip_reassign_match": "Use this texture set for the object instead",
         "tip_open_reassign_menu": "Choose another texture set for this object",
+        "tip_add_channel": (
+            "Add a texture file to this object's maps (e.g. an AO the scan didn't "
+            "find). A map of the same type is replaced"),
         "tip_apply_all": "Wire a Principled BSDF for every matched object in the batch",
         "tip_show_report": "Show the ✔/✘ report of the last run",
         "tip_manual_apply": "Pick texture files by hand and apply them to the active object",
+        "tip_manual_add_to_existing": (
+            "On: the files you pick are added to the object's current Texture Autoloader "
+            "material, and only replace a map of the same type. Off: the material is "
+            "rebuilt with just the files you pick"),
+        "report_kept_channels": "Kept from the previous material: {channels}",
         # ── Settings: render engine (Maya) ──
         "render_engine_label": "RENDER ENGINE",
         "render_engine_title": "Render engine",
@@ -212,6 +233,7 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "section_manual": "MANUAL",
         "section_manual_desc": "Seleccioná un objeto y elegí los archivos de textura individualmente.",
         "btn_manual_apply": "SELECCIONAR ARCHIVOS  Y  APLICAR",
+        "manual_add_to_existing": "Sumar a los mapas ya aplicados",
         "section_autoloader": "AUTO-LOADER",
         "section_autoloader_desc": (
             "Escaneá una carpeta, empareja meshes por nombre y aplicá en batch. "
@@ -240,10 +262,20 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "btn_smart_match": "◉   SMART MATCH",
         "preview_label": "PREVIEW  (doble click = reasignar / reemplazar)",
         "btn_remove_selected": "QUITAR SELECCIONADOS",
+        "btn_add_map": "+  AGREGAR MAPA",
+        "msg_select_to_add_map": "Seleccioná un objeto del preview para agregarle un mapa.",
         "btn_apply_all": "▶  APLICAR A TODOS LOS MATCHES",
         "no_match": "SIN COINCIDENCIA",
         "udim_tag": "  (UDIM)",
         "overridden_tag": "  (reemplazado a mano)",
+        "added_tag": "  (agregado a mano)",
+        "map_type_auto": "Detectar por el nombre",
+        "dialog_add_map_title": "Agregar mapa a {obj}",
+        "dialog_add_map_type": "Tipo de mapa:",
+        "msg_unknown_map_type": (
+            "No se pudo saber qué mapa es {file} por el nombre — elegí el tipo de "
+            "mapa y volvé a agregarlo."),
+        "filter_placeholder": "Escribí para filtrar...",
         "match_status": "{matched} / {total} objetos emparejados",
         "msg_select_object": "Seleccioná un objeto primero.",
         "msg_select_meshes": "Seleccioná uno o más meshes primero.",
@@ -284,6 +316,8 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "report_reason_udim_unsupported": "UDIM todavía no está soportado acá",
         "report_reason_not_wired": "no se cableó",
         "report_reason_duplicate": "ignorado, se usa otro archivo de {map_id}",
+        "report_reason_packed_superseded": (
+            "ignorado, el set ya tiene sus propios mapas de AO / roughness / metallic"),
         "report_reason_unknown": "no se usó",
         "report_status_cancelled": "no se aplicó (se canceló el batch)",
         "report_status_no_channels": "no se aplicó (todos los canales desactivados)",
@@ -313,9 +347,17 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "tip_remove_match": "Quitar este objeto del batch, sin borrar nada de la escena",
         "tip_reassign_match": "Usar este set de texturas para el objeto",
         "tip_open_reassign_menu": "Elegir otro set de texturas para este objeto",
+        "tip_add_channel": (
+            "Sumar un archivo de textura a los mapas de este objeto (por ejemplo un AO "
+            "que el escaneo no encontró). Si ya hay uno del mismo tipo, lo reemplaza"),
         "tip_apply_all": "Cablear un Principled BSDF para cada objeto emparejado del batch",
         "tip_show_report": "Ver el reporte ✔/✘ de la última corrida",
         "tip_manual_apply": "Elegir archivos de textura a mano y aplicarlos al objeto activo",
+        "tip_manual_add_to_existing": (
+            "Activado: los archivos que elijas se suman al material de Texture Autoloader "
+            "que ya tiene el objeto, y solo reemplazan un mapa del mismo tipo. Desactivado: "
+            "el material se rearma solo con los archivos que elijas"),
+        "report_kept_channels": "Se mantuvieron del material anterior: {channels}",
         # ── Configuración: motor de render (Maya) ──
         "render_engine_label": "MOTOR DE RENDER",
         "render_engine_title": "Motor de render",
@@ -429,6 +471,14 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     # and reported, but not wired, until this is turned on deliberately
     # and the scale is tuned by hand on the generated displacement node.
     "enable_displacement_wiring": False,
+    # Green channel convention of the normal maps: "opengl" (Blender, Maya),
+    # "directx" (Unreal, Substance's "Unreal Engine 4 (Packed)" preset) or
+    # "auto". Auto reads it from the file name (Normal_DirectX / Normal_OpenGL,
+    # _DX / _GL) and, when the name doesn't say, assumes DirectX for a set
+    # that also has a packed ORM map — that combination is what Unreal-style
+    # exports produce. The front-ends flip the green channel when the
+    # convention doesn't match the DCC's.
+    "normal_format": "auto",
     # Broad list used ONLY to strip the map-type suffix from the asset
     # name when grouping files in scan_texture_folder.
     "suffix_strip_list": [
@@ -437,6 +487,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
         "roughness", "rough", "rgh",
         "metallic", "metalness", "metal", "met",
         "ambientocclusion", "ambient_occlusion", "mixed_ao", "occlusion", "occ", "ao",
+        "occlusionroughnessmetallic", "orm", "arm",
         "emissive", "emission", "emit",
         "height", "disp", "displacement",
         "opacity", "alpha", "mask",
@@ -445,6 +496,15 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     # matches a file claims it. "raw" = True forces a non-color-managed
     # (linear/raw) colorspace for that map.
     "map_types": [
+        # Packed AO / Roughness / Metallic in R / G / B (Substance's "Unreal
+        # Engine 4 (Packed)" preset, glTF, Poly Haven's ARM). First in the
+        # list and matched only as a SUFFIX: the name "...OcclusionRoughness
+        # Metallic" contains "_occlusion", so the AO rule below would claim
+        # it otherwise, and a bare "_arm" substring would steal files like
+        # "Character_Arm_BaseColor". See PACKED_LAYOUTS for the channel order.
+        {"id": "orm", "match": [],
+         "suffixes": ["OcclusionRoughnessMetallic", "ORM", "ARM"],
+         "color_space": "Raw", "raw": True},
         {"id": "baseColor", "match": ["basecolor", "base_color", "_color", "_diff", "_albedo"],
          "color_space": "sRGB", "raw": False},
         {"id": "roughness", "match": ["_roughness", "_rough"],
@@ -486,6 +546,7 @@ DEFAULT_CONFIG: Dict[str, Any] = {
                 {"id": "emission", "suffixes": ["E", "Emissive", "Emission"]},
                 {"id": "displacement", "suffixes": ["H", "Height", "Disp", "Displacement"]},
                 {"id": "opacity", "suffixes": ["O", "Opacity", "Alpha"]},
+                {"id": "orm", "suffixes": ["ORM", "ARM", "OcclusionRoughnessMetallic"]},
             ],
         },
     },
@@ -497,7 +558,34 @@ def deep_merge_defaults(loaded: Dict[str, Any], defaults: Dict[str, Any]) -> Dic
     (a partial or old-version config never breaks the tool)."""
     merged = dict(defaults)
     merged.update({k: v for k, v in loaded.items() if k in defaults})
-    return merged
+    return add_new_builtin_map_types(merged, defaults)
+
+
+def add_new_builtin_map_types(config: Dict[str, Any],
+                              defaults: Dict[str, Any]) -> Dict[str, Any]:
+    """The config file is written once, with the map types of the version
+    that created it, so a map type added later ("orm") never reached
+    existing users: their file listed the old ones and won. Built-in types
+    the file doesn't mention are inserted at their default position (order
+    matters: "orm" has to come before "ao"), and their suffixes join the
+    strip list. Types the file does list are left exactly as written."""
+    user_types = config.get("map_types")
+    default_types = defaults.get("map_types") or []
+    if not isinstance(user_types, list) or user_types is default_types:
+        return config
+    known = {mt.get("id") for mt in user_types if isinstance(mt, dict)}
+    missing = [(i, mt) for i, mt in enumerate(default_types) if mt["id"] not in known]
+    if not missing:
+        return config
+    upgraded = list(user_types)
+    for index, mt in missing:
+        upgraded.insert(min(index, len(upgraded)), dict(mt))
+    config = dict(config, map_types=upgraded)
+    strip = config.get("suffix_strip_list")
+    if isinstance(strip, list):
+        extra = [t for t in defaults.get("suffix_strip_list", []) if t not in strip]
+        config["suffix_strip_list"] = strip + extra
+    return config
 
 
 def load_config(app_dir: str, warn_fn: Optional[Callable[[str], None]] = None,
@@ -1080,6 +1168,102 @@ def resolve_channel_files(buckets: Dict[str, List[str]], config: Dict[str, Any],
     return resolved
 
 
+# ══════════════════════════════════════════════════════════════
+#  MODO MANUAL: SUMAR A LO YA APLICADO
+# ══════════════════════════════════════════════════════════════
+
+# Where the front-ends record which file went to each channel on a material
+# they built (a JSON {map_id: path}): a custom property in Blender, a string
+# attribute in Maya. It's what lets the manual mode add a map instead of
+# rebuilding the material with only the new files.
+CHANNEL_RECORD_KEY = "texture_autoloader_channels"
+
+
+def encode_channel_record(channel_files: Dict[str, str]) -> str:
+    return json.dumps(channel_files, sort_keys=True)
+
+
+def decode_channel_record(text: Any) -> Dict[str, str]:
+    """{map_id: path} from a recorded string; {} for anything unreadable."""
+    try:
+        data = json.loads(text) if isinstance(text, str) else None
+    except ValueError:
+        return {}
+    if not isinstance(data, dict):
+        return {}
+    return {str(k): v for k, v in data.items() if isinstance(v, str) and v}
+
+
+def channels_from_files(file_paths: List[str],
+                        map_types: List[Dict[str, Any]]) -> Dict[str, str]:
+    """{map_id: path} for a material built before the channel record
+    existed: each texture it uses is classified by name, first one wins."""
+    channels: Dict[str, str] = {}
+    for fp in file_paths:
+        map_id = classify_map_type(fp, map_types)
+        if map_id and map_id not in channels:
+            channels[map_id] = fp
+    return channels
+
+
+def merge_channel_files(existing: Dict[str, str], added: Dict[str, str]
+                        ) -> Tuple[Dict[str, str], List[str]]:
+    """What the material ends up with when the manual mode ADDS files:
+    everything it already had, plus the new files; a new file replaces only
+    the map of its own type. Returns (merged, ids kept from `existing`)."""
+    merged = dict(existing)
+    merged.update(added)
+    kept = sorted(mid for mid in existing if mid not in added)
+    return merged, kept
+
+
+# ══════════════════════════════════════════════════════════════
+#  PACKED MAPS (ORM) y convención del normal
+# ══════════════════════════════════════════════════════════════
+
+# Which single-channel map each color channel of a packed map carries.
+PACKED_LAYOUTS: Dict[str, Tuple[str, str, str]] = {
+    "orm": ("ao", "roughness", "metallic"),
+}
+
+_RGB = ("R", "G", "B")
+
+
+def packed_targets(map_id: str, channel_files: Dict[str, str]) -> List[Tuple[str, str]]:
+    """[(color channel "R"/"G"/"B", target map id)] that a packed map should
+    drive. A target that also has a dedicated file of its own in
+    `channel_files` is left out: the dedicated map wins (it is usually the
+    one exported on purpose, at full precision)."""
+    layout = PACKED_LAYOUTS.get(map_id)
+    if not layout:
+        return []
+    return [(_RGB[i], target) for i, target in enumerate(layout)
+            if target not in channel_files]
+
+
+# Anywhere in the stem as its own token: Substance writes "Normal_DirectX",
+# others "_Normal_DX_4k" — the tag isn't always last.
+_NORMAL_DX_RE = re.compile(r'(?:directx|[._\-]dx)(?=$|[._\-])', re.I)
+_NORMAL_GL_RE = re.compile(r'(?:opengl|[._\-]gl)(?=$|[._\-])', re.I)
+
+
+def normal_is_directx(normal_path: str, channel_files: Dict[str, str],
+                      config: Dict[str, Any]) -> bool:
+    """Whether a normal map uses the DirectX (Y-) convention. See
+    "normal_format" in DEFAULT_CONFIG: an explicit setting wins; on "auto"
+    the file name decides, and if it says nothing, a set that also has a
+    packed ORM map is taken as an Unreal-style export (DirectX)."""
+    fmt = str(config.get("normal_format", "auto")).lower()
+    if fmt in ("directx", "opengl"):
+        return fmt == "directx"
+    stem = os.path.splitext(os.path.basename(normal_path))[0]
+    if _NORMAL_DX_RE.search(stem):
+        return True
+    if _NORMAL_GL_RE.search(stem):
+        return False
+    return any(mid in PACKED_LAYOUTS for mid in channel_files)
+
+
 def build_match_entry(obj: str, tex_base: Optional[str], score: float,
                        tex_map: Dict[str, List[str]], config: Dict[str, Any],
                        warn_fn: Optional[Callable[[str], None]] = None
@@ -1304,6 +1488,71 @@ def reassign_match(matches: List[Dict[str, Any]], index: int, tex_base: Optional
     return entry
 
 
+def add_channel_to_match(match: Dict[str, Any], file_path: str, config: Dict[str, Any],
+                         map_id: Optional[str] = None) -> Optional[str]:
+    """Suma un archivo elegido a mano a los canales de un match del preview,
+    sin tocar los demás (un canal del mismo tipo se reemplaza). `map_id`
+    None = se deduce del nombre; devuelve el canal usado, o None si el
+    nombre no dice qué mapa es (la UI le pide al usuario que elija el tipo).
+
+    Un objeto que había quedado sin set toma el nombre base del archivo como
+    set, así el Auto-Loader lo aplica igual que a los demás."""
+    map_id = map_id or classify_map_type(file_path, config["map_types"])
+    if not map_id:
+        return None
+    match["channels"][map_id] = {
+        "enabled": True,
+        "file": file_path,
+        "is_udim": "<UDIM>" in file_path,
+        "overridden": True,
+        "added": True,
+        "ignored": [],
+    }
+    if not match.get("tex_base"):
+        match["tex_base"] = tex_base_name(os.path.basename(file_path),
+                                          config["suffix_strip_list"])
+    return map_id
+
+
+def channel_tag_key(channel: Dict[str, Any]) -> Optional[str]:
+    """Qué etiqueta lleva un canal en el preview: agregado a mano,
+    reemplazado a mano, UDIM o ninguna (clave de traducción o None)."""
+    if channel.get("added"):
+        return "added_tag"
+    if channel.get("overridden"):
+        return "overridden_tag"
+    if channel.get("is_udim"):
+        return "udim_tag"
+    return None
+
+
+def _filter_key(text: str) -> str:
+    return re.sub(r'[\s_\-.]+', '', text).lower()
+
+
+def filter_names(names: List[str], query: str) -> List[str]:
+    """Los nombres que contienen TODAS las palabras de `query`, sin importar
+    mayúsculas ni separadores: "termo cuer" encuentra "TermoMS_Cuerpo" y
+    "picotapa" encuentra "MAT_TermoMS_PicoTapa". Conserva el orden."""
+    words = [_filter_key(w) for w in query.split() if _filter_key(w)]
+    if not words:
+        return list(names)
+    return [n for n in names if all(w in _filter_key(n) for w in words)]
+
+
+def sets_for_reassign(match: Dict[str, Any], tex_map: Dict[str, List[str]],
+                      config: Dict[str, Any]) -> List[str]:
+    """Los sets del escaneo para el selector de reasignar, los más parecidos
+    al objeto primero (así lo probable queda arriba aunque haya cientos)."""
+    prefixes = config.get("mesh_prefixes") or ()
+    names = match.get("match_names") or [match["obj"]]
+    best: Dict[str, float] = {}
+    for name in names:
+        for tex_base, score in rank_candidates(name, list(tex_map), prefixes):
+            best[tex_base] = max(score, best.get(tex_base, 0.0))
+    return sorted(tex_map, key=lambda tb: (-best.get(tb, 0.0), tb.lower()))
+
+
 def analyze_matches(matches: List[Dict[str, Any]],
                      tex_map: Optional[Dict[str, List[str]]] = None,
                      config: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
@@ -1453,7 +1702,7 @@ REPORT_SKIP = "–"    # intentionally not used: disabled, opt-in, duplicate
 # Skip reasons that are a deliberate choice (shown as "–", not as a
 # failure). Anything else a front-end skips — e.g. a renderer or master
 # material with no input for that channel — is something to fix, so ✘.
-_INTENTIONAL_SKIP_REASONS = {"displacement_off"}
+_INTENTIONAL_SKIP_REASONS = {"displacement_off", "packed_superseded"}
 
 
 def _report_file_label(file_path: str, is_udim: bool = False) -> str:
@@ -1655,7 +1904,11 @@ def _warn(message: str) -> None:
 
 
 def _log_print(message: str) -> None:
-    print(message)
+    try:
+        print(message)
+    except UnicodeEncodeError:   # consola de Windows en cp1252: ✔ / → no entran
+        encoding = getattr(sys.stdout, "encoding", None) or "ascii"
+        print(message.encode(encoding, "backslashreplace").decode(encoding))
     try:
         get_logger(_app_dir()).info(message)
     except Exception:
@@ -1797,6 +2050,22 @@ def _get_assigned_material_name(obj: "bpy.types.Object") -> Optional[str]:
     return None
 
 
+def existing_channel_files(obj: "bpy.types.Object",
+                           config: Dict[str, Any]) -> Dict[str, str]:
+    """{map_id: path} del material de Texture Autoloader que ya tiene el
+    objeto ({} si no tiene). Lo lee del registro que deja process_textures;
+    en un material armado por una versión anterior, de las imágenes que usa."""
+    mat = _find_autoloader_material(obj)
+    if mat is None:
+        return {}
+    recorded = decode_channel_record(mat.get(CHANNEL_RECORD_KEY))
+    if recorded:
+        return recorded
+    paths = [bpy.path.abspath(n.image.filepath) for n in mat.node_tree.nodes
+             if n.type == 'TEX_IMAGE' and n.image and n.image.filepath] if mat.node_tree else []
+    return channels_from_files(paths, config["map_types"])
+
+
 def _socket(node: "bpy.types.Node", *names: str) -> Optional["bpy.types.NodeSocket"]:
     """Busca el primer input existente entre varios nombres candidatos —
     los nombres de los sockets del Principled BSDF cambiaron entre
@@ -1924,6 +2193,29 @@ def _color_socket(sockets, name: str) -> "bpy.types.NodeSocket":
     return next((s for s in sockets if s.name == name and s.type == 'RGBA'), sockets[name])
 
 
+# Nombres de las salidas del Separate Color en modo RGB.
+_RGB_OUTPUT = {"R": "Red", "G": "Green", "B": "Blue"}
+
+
+def _flip_green(node_tree, color_socket, x: float, y: float):
+    """Devuelve un socket de color igual a `color_socket` con el canal verde
+    invertido (G -> 1 - G): DirectX -> OpenGL."""
+    split = node_tree.nodes.new("ShaderNodeSeparateColor")
+    split.location = (x, y)
+    invert = node_tree.nodes.new("ShaderNodeMath")
+    invert.operation = 'SUBTRACT'
+    invert.inputs[0].default_value = 1.0
+    invert.location = (x + 180, y - 60)
+    merge = node_tree.nodes.new("ShaderNodeCombineColor")
+    merge.location = (x + 360, y)
+    node_tree.links.new(color_socket, split.inputs["Color"])
+    node_tree.links.new(split.outputs["Red"], merge.inputs["Red"])
+    node_tree.links.new(split.outputs["Green"], invert.inputs[1])
+    node_tree.links.new(invert.outputs["Value"], merge.inputs["Green"])
+    node_tree.links.new(split.outputs["Blue"], merge.inputs["Blue"])
+    return merge.outputs["Color"]
+
+
 def process_textures(obj_name: str, mat_basename: str, channel_files: Dict[str, str],
                       config: Dict[str, Any]) -> Dict[str, Any]:
     """Crea un material Principled BSDF NUEVO, lo asigna al objeto (único
@@ -1956,7 +2248,8 @@ def process_textures(obj_name: str, mat_basename: str, channel_files: Dict[str, 
 
     result = new_apply_result(material=mat.name)
     base_color_node = None
-    ao_node = None
+    ao_output = None       # socket con el AO: el Color de su imagen o el R de un ORM
+    ao_file = None
     y = 400
     skipped_displacement = 0
 
@@ -2006,7 +2299,12 @@ def process_textures(obj_name: str, mat_basename: str, channel_files: Dict[str, 
             if node:
                 normal_map = node_tree.nodes.new("ShaderNodeNormalMap")
                 normal_map.location = (-350, y)
-                node_tree.links.new(node.outputs["Color"], normal_map.inputs["Color"])
+                color_out = node.outputs["Color"]
+                if normal_is_directx(file_path, channel_files, config):
+                    # Blender lee los normales en OpenGL (Y+): a uno DirectX
+                    # (Y-) hay que invertirle el verde o el relieve sale al revés.
+                    color_out = _flip_green(node_tree, color_out, -600, y - 180)
+                node_tree.links.new(color_out, normal_map.inputs["Color"])
             link_to(normal_map if node else None, _socket(bsdf, "Normal"), map_id, file_path,
                     output_name="Normal")
 
@@ -2025,6 +2323,35 @@ def process_textures(obj_name: str, mat_basename: str, channel_files: Dict[str, 
                 _colorspace_for(map_id, config, "Non-Color"), "AO", -400, y)
             if ao_node is None:
                 result["failed"][map_id] = f"could not load {os.path.basename(file_path)}"
+            else:
+                ao_output, ao_file = ao_node.outputs["Color"], file_path
+
+        elif map_id in PACKED_LAYOUTS:
+            # ORM empaquetado: R = AO, G = roughness, B = metallic. Cada
+            # canal va por un Separate Color a su socket, salvo que el set
+            # tenga además el mapa dedicado (ese gana, ver packed_targets).
+            targets = packed_targets(map_id, channel_files)
+            if not targets:
+                result["skipped"][map_id] = {"reason": "packed_superseded"}
+                y -= 260
+                continue
+            node = _add_image_node(
+                node_tree, file_path, is_udim,
+                _colorspace_for(map_id, config, "Non-Color"), map_id.upper(), -650, y)
+            if node is None:
+                result["failed"][map_id] = f"could not load {os.path.basename(file_path)}"
+            else:
+                split = node_tree.nodes.new("ShaderNodeSeparateColor")
+                split.location = (-350, y)
+                node_tree.links.new(node.outputs["Color"], split.inputs["Color"])
+                sockets = {"roughness": _socket(bsdf, "Roughness"),
+                           "metallic": _socket(bsdf, "Metallic")}
+                for channel, target in targets:
+                    if target == "ao":
+                        ao_output, ao_file = split.outputs[_RGB_OUTPUT[channel]], file_path
+                    elif sockets.get(target) is not None:
+                        node_tree.links.new(split.outputs[_RGB_OUTPUT[channel]], sockets[target])
+                result["wired"][map_id] = file_path
 
         elif map_id == "opacity":
             node = _add_image_node(
@@ -2067,7 +2394,7 @@ def process_textures(obj_name: str, mat_basename: str, channel_files: Dict[str, 
         y -= 260
 
     # Post-proceso: AO × BaseColor, igual que en la versión de Maya
-    if ao_node is not None:
+    if ao_output is not None:
         mix_node = node_tree.nodes.new("ShaderNodeMix")
         mix_node.data_type = 'RGBA'
         mix_node.blend_type = 'MULTIPLY'
@@ -2078,12 +2405,13 @@ def process_textures(obj_name: str, mat_basename: str, channel_files: Dict[str, 
             node_tree.links.new(base_color_node.outputs["Color"], input_a)
         else:
             input_a.default_value = (1.0, 1.0, 1.0, 1.0)
-        node_tree.links.new(ao_node.outputs["Color"], _color_socket(mix_node.inputs, "B"))
+        node_tree.links.new(ao_output, _color_socket(mix_node.inputs, "B"))
         base_socket = _socket(bsdf, "Base Color")
         if base_socket:
             node_tree.links.new(_color_socket(mix_node.outputs, "Result"), base_socket)
-            result["wired"]["ao"] = channel_files["ao"]
-        else:
+            if "ao" in channel_files:   # un AO sacado del ORM ya figura como "orm"
+                result["wired"]["ao"] = ao_file
+        elif "ao" in channel_files:
             result["skipped"]["ao"] = {"reason": "no_target", "target": "Principled BSDF"}
 
     if skipped_displacement:
@@ -2093,6 +2421,10 @@ def process_textures(obj_name: str, mat_basename: str, channel_files: Dict[str, 
             f"'enable_displacement_wiring' in texture_autoloader_config.json if you "
             f"want them — true displacement also needs Cycles + adaptive "
             f"subdivision to look right).")
+
+    # Qué archivo fue a cada canal, para que el modo manual pueda sumar
+    # mapas a este material en vez de rearmarlo de cero.
+    mat[CHANNEL_RECORD_KEY] = encode_channel_record(channel_files)
 
     get_logger(_app_dir()).info(
         f"[TextureAutoloader] Material '{mat.name}' applied to {obj.name} "
@@ -2128,6 +2460,12 @@ def _on_match_mode_update(self, context):
 def _on_recursive_update(self, context):
     state = load_state(_app_dir())
     state["last_recursive"] = self.recursive
+    save_state(_app_dir(), state)
+
+
+def _on_manual_add_update(self, context):
+    state = load_state(_app_dir())
+    state["manual_add_to_existing"] = self.manual_add
     save_state(_app_dir(), state)
 
 
@@ -2182,6 +2520,12 @@ class TEXTUREAUTOLOADER_PG_properties(PropertyGroup):
         items=_naming_preset_items,
         update=_on_naming_preset_update,
     )
+    manual_add: BoolProperty(
+        name="Add to the maps already applied", default=True,
+        description=("On: the picked files are added to the object's current Texture "
+                     "Autoloader material and only replace a map of the same type. "
+                     "Off: the material is rebuilt with just the picked files"),
+        update=_on_manual_add_update)
     scan_info: StringProperty(name="Scan info", default="")
     match_status: StringProperty(name="Match status", default="")
 
@@ -2404,33 +2748,101 @@ class TEXTUREAUTOLOADER_OT_reassign_match(_TranslatedTooltip, Operator):
         return {'FINISHED'}
 
 
-class TEXTUREAUTOLOADER_MT_reassign(Menu):
-    bl_idname = "TEXTUREAUTOLOADER_MT_reassign"
-    bl_label = "Reassign"
+# Blender necesita que los strings de un EnumProperty dinámico sigan vivos
+# después de devolverlos (ver _NAMING_PRESET_ITEMS).
+_REASSIGN_ITEMS: List[Tuple[str, str, str]] = []
+_NONE_SET = "__TAL_NONE__"
 
-    def draw(self, context):
-        layout = self.layout
-        match_index = context.window_manager.texture_autoloader_reassign_index
-        op = layout.operator(TEXTUREAUTOLOADER_OT_reassign_match.bl_idname,
-                              text=_t("dialog_reassign_none"))
-        op.match_index = match_index
-        op.tex_base = ""
-        for tex_base in _TEX_MAP.keys():
-            op = layout.operator(TEXTUREAUTOLOADER_OT_reassign_match.bl_idname, text=tex_base)
-            op.match_index = match_index
-            op.tex_base = tex_base
+
+def _reassign_items(self, context):
+    """Los sets del escaneo, los más parecidos al objeto primero, para el
+    buscador del selector (se filtran escribiendo)."""
+    global _REASSIGN_ITEMS
+    index = context.window_manager.texture_autoloader_reassign_index if context else -1
+    items = [(_NONE_SET, _t("dialog_reassign_none"), "")]
+    if 0 <= index < len(_MATCHES):
+        config = _effective_config(context.scene.texture_autoloader)
+        ordered = sets_for_reassign(_MATCHES[index], _TEX_MAP, config)
+    else:
+        ordered = list(_TEX_MAP)
+    items += [(name, name, "") for name in ordered]
+    _REASSIGN_ITEMS = items
+    return _REASSIGN_ITEMS
 
 
 class TEXTUREAUTOLOADER_OT_open_reassign_menu(_TranslatedTooltip, Operator):
+    """Abre un buscador con los sets del escaneo: se escribe para filtrar
+    (como el buscador de F3), en vez de recorrer una lista que con muchos
+    sets no entra en la pantalla."""
     bl_idname = "texture_autoloader.open_reassign_menu"
     bl_label = "Reassign"
     bl_description = "Choose another texture set for this object"
+    bl_property = "tex_set"
     tooltip_key = "tip_open_reassign_menu"
-    match_index: IntProperty()
+    match_index: IntProperty(options={'HIDDEN'})
+    tex_set: EnumProperty(name="Texture set", items=_reassign_items)
+
+    def invoke(self, context, event):
+        context.window_manager.texture_autoloader_reassign_index = self.match_index
+        context.window_manager.invoke_search_popup(self)
+        return {'RUNNING_MODAL'}
 
     def execute(self, context):
-        context.window_manager.texture_autoloader_reassign_index = self.match_index
-        bpy.ops.wm.call_menu(name=TEXTUREAUTOLOADER_MT_reassign.bl_idname)
+        tex_base = "" if self.tex_set == _NONE_SET else self.tex_set
+        return bpy.ops.texture_autoloader.reassign_match(
+            match_index=self.match_index, tex_base=tex_base)
+
+
+_MAP_TYPE_ITEMS: List[Tuple[str, str, str]] = []
+
+
+def _map_type_items(self, context):
+    """"Detectar por el nombre" + los tipos de mapa del preset en uso, para
+    cuando el nombre del archivo no dice qué mapa es."""
+    global _MAP_TYPE_ITEMS
+    map_types = (_effective_config(context.scene.texture_autoloader)["map_types"]
+                 if context and context.scene else _config()["map_types"])
+    _MAP_TYPE_ITEMS = [("AUTO", _t("map_type_auto"), "")] + [
+        (mt["id"], mt["id"], "") for mt in map_types]
+    return _MAP_TYPE_ITEMS
+
+
+class TEXTUREAUTOLOADER_OT_add_channel(_TranslatedTooltip, Operator):
+    """Suma un archivo a los mapas de un objeto del preview (por ejemplo un
+    AO que el escaneo no encontró) sin tocar los demás."""
+    bl_idname = "texture_autoloader.add_channel"
+    bl_label = "Add map"
+    bl_description = "Add a texture file to this object's maps"
+    tooltip_key = "tip_add_channel"
+    # HIDDEN: si no, el explorador de archivos lo muestra en su costado.
+    match_index: IntProperty(options={'HIDDEN'})
+    map_type: EnumProperty(name="Map type", items=_map_type_items)
+    filepath: StringProperty(subtype='FILE_PATH')
+    filter_glob: StringProperty(
+        default="*.png;*.jpg;*.jpeg;*.tga;*.exr;*.tif;*.tiff;*.hdr;*.bmp", options={'HIDDEN'})
+
+    def invoke(self, context, event):
+        if not 0 <= self.match_index < len(_MATCHES):
+            return {'CANCELLED'}
+        props = context.scene.texture_autoloader
+        if props.folder:
+            self.filepath = os.path.join(bpy.path.abspath(props.folder), "")
+        context.window_manager.fileselect_add(self)
+        return {'RUNNING_MODAL'}
+
+    def execute(self, context):
+        if not 0 <= self.match_index < len(_MATCHES) or not os.path.isfile(self.filepath):
+            return {'CANCELLED'}
+        props = context.scene.texture_autoloader
+        config = _effective_config(props)
+        map_id = None if self.map_type == "AUTO" else self.map_type
+        added = add_channel_to_match(_MATCHES[self.match_index], self.filepath,
+                                          config, map_id=map_id)
+        if added is None:
+            self.report({'WARNING'}, _t("msg_unknown_map_type",
+                                        file=os.path.basename(self.filepath)))
+            return {'CANCELLED'}
+        _refresh_match_status(props)
         return {'FINISHED'}
 
 
@@ -2521,17 +2933,30 @@ class TEXTUREAUTOLOADER_OT_manual_apply(_TranslatedTooltip, Operator):
         if not file_paths:
             return {'CANCELLED'}
 
+        props = context.scene.texture_autoloader
         label = tex_base_name(os.path.basename(file_paths[0]), config["suffix_strip_list"])
         entry = build_entry_from_files(obj.name, label, file_paths, config, warn_fn=_warn)
         channel_files = {mid: ch["file"] for mid, ch in entry["channels"].items()}
+        kept: List[str] = []
+        if props.manual_add:
+            existing = existing_channel_files(obj, config)
+            channel_files, kept = merge_channel_files(existing, channel_files)
+            for map_id in kept:   # que el reporte muestre también lo que se mantuvo
+                entry["channels"][map_id] = {
+                    "enabled": True, "file": existing[map_id],
+                    "is_udim": "<UDIM>" in existing[map_id],
+                    "overridden": False, "ignored": []}
         try:
             entry["result"] = process_textures(obj.name, obj.name, channel_files, config)
             entry["status"] = "applied"
         except Exception as e:
             entry["status"], entry["error"] = "error", str(e)
 
-        text_name = _publish_report(
-            build_report([entry], context.scene.texture_autoloader.language))
+        report = build_report([entry], props.language)
+        if kept:
+            report += "\n" + tr(props.language, "report_kept_channels",
+                                      channels=", ".join(kept))
+        text_name = _publish_report(report)
         self.report({'WARNING'} if entry["unrecognized"] or entry["status"] == "error" else {'INFO'},
                     _t("report_in_text_editor", name=text_name))
         return {'FINISHED'}
@@ -2584,6 +3009,7 @@ class TEXTUREAUTOLOADER_PT_main(Panel):
         box = layout.box()
         box.label(text="◆  " + tr(L, "section_manual"))
         _wrapped_label(box, tr(L, "section_manual_desc"))
+        box.prop(props, "manual_add", text=tr(L, "manual_add_to_existing"))
         box.operator(TEXTUREAUTOLOADER_OT_manual_apply.bl_idname,
                      text=tr(L, "btn_manual_apply"))
 
@@ -2641,6 +3067,9 @@ class TEXTUREAUTOLOADER_PT_main(Panel):
                 reassign_op = header.operator(
                     TEXTUREAUTOLOADER_OT_open_reassign_menu.bl_idname, text="", icon='DOWNARROW_HLT')
                 reassign_op.match_index = idx
+                add_op = header.operator(
+                    TEXTUREAUTOLOADER_OT_add_channel.bl_idname, text="", icon='ADD')
+                add_op.match_index = idx
                 remove_op = header.operator(
                     TEXTUREAUTOLOADER_OT_remove_match.bl_idname, text="", icon='X')
                 remove_op.match_index = idx
@@ -2654,8 +3083,8 @@ class TEXTUREAUTOLOADER_PT_main(Panel):
                     )
                     toggle_op.match_index = idx
                     toggle_op.map_id = map_id
-                    tag = tr(L, "overridden_tag") if ch["overridden"] else (
-                        tr(L, "udim_tag") if ch["is_udim"] else "")
+                    tag_key = channel_tag_key(ch)
+                    tag = tr(L, tag_key) if tag_key else ""
                     ch_row.label(text=os.path.basename(ch["file"]) + tag)
 
             box.label(text=props.match_status)
@@ -2698,8 +3127,8 @@ _CLASSES = (
     TEXTUREAUTOLOADER_OT_toggle_channel,
     TEXTUREAUTOLOADER_OT_remove_match,
     TEXTUREAUTOLOADER_OT_reassign_match,
-    TEXTUREAUTOLOADER_MT_reassign,
     TEXTUREAUTOLOADER_OT_open_reassign_menu,
+    TEXTUREAUTOLOADER_OT_add_channel,
     TEXTUREAUTOLOADER_OT_apply_all,
     TEXTUREAUTOLOADER_OT_show_report,
     TEXTUREAUTOLOADER_OT_manual_apply,
@@ -2728,6 +3157,7 @@ def register():
             props.threshold = state.get("last_threshold", config.get("match_threshold", 0.60))
             props.match_mode = state.get("last_match_mode", config.get("match_mode", "object_name"))
             props.recursive = bool(state.get("last_recursive", False))
+            props.manual_add = bool(state.get("manual_add_to_existing", True))
             preset = apply_naming_preset(
                 config, state.get("last_naming_preset", config.get("naming_preset")),
                 warn_fn=_warn)["naming_preset"]

@@ -207,9 +207,171 @@ def run(tmp):
     # ── The config's color_space is honored, not hardcoded ─────
     _check_colorspace_from_config(addon, rock, props)
 
+    # ── Packed ORM + DirectX normal (Unreal-style export) ───────
+    _check_packed_orm(addon, tmp, props)
+
+    # ── Manual mode adds to the material instead of replacing it
+    _check_manual_add(addon, tmp, props)
+
+    # ── Preview: add a map, and the searchable reassign list ───
+    _check_preview_editing(addon, tmp, props)
+
     # ── Matching conflicts, in the real panel ───────────────────
     #  Rescans a different folder, so it goes last.
     _check_conflicts(addon, tmp, props)
+
+
+def _check_packed_orm(addon, tmp, props):
+    """Substance's "Unreal Engine 4 (Packed)" export: BaseColor, a DirectX
+    Normal and OcclusionRoughnessMetallic. The packed map used to be taken
+    for AO, leaving roughness and metallic unwired."""
+    tex = os.path.join(tmp, "textures_orm")
+    os.makedirs(tex)
+    for map_name in ("BaseColor", "Normal", "OcclusionRoughnessMetallic"):
+        write_png(os.path.join(tex, "Termo_Cuerpo_%s.png" % map_name))
+    cuerpo = make_mesh("SM_Termo_Cuerpo")
+    select_only([cuerpo])
+    props.match_mode = "object_name"
+    props.folder = tex
+    bpy.ops.texture_autoloader.scan_folder()
+    bpy.ops.texture_autoloader.smart_match()
+    bpy.ops.texture_autoloader.apply_all()
+
+    mat = material_of(cuerpo)
+    if not check(mat is not None, "SM_Termo_Cuerpo got a material"):
+        return
+    bsdf = next(n for n in mat.node_tree.nodes if n.type == "BSDF_PRINCIPLED")
+    for socket, channel in (("Roughness", "Green"), ("Metallic", "Blue")):
+        src = source_of(bsdf.inputs[socket])
+        check(src is not None and src.node.type == "SEPARATE_COLOR" and src.name == channel,
+              "%s comes from the ORM's %s channel (%s)"
+              % (socket, channel, src.name if src else None))
+    base_src = source_of(bsdf.inputs["Base Color"])
+    ao = None
+    if base_src and base_src.node.type == "MIX":
+        ao = next((source_of(s) for s in base_src.node.inputs
+                   if s.is_linked and source_of(s).node.type == "SEPARATE_COLOR"), None)
+    check(ao is not None and ao.name == "Red",
+          "AO comes from the ORM's red channel, multiplied over the base color")
+    orm_img = next((n.image for n in mat.node_tree.nodes if n.type == "TEX_IMAGE"
+                    and n.image and "OcclusionRoughnessMetallic" in n.image.filepath), None)
+    check(orm_img is not None and orm_img.colorspace_settings.name == "Non-Color",
+          "the ORM image is Non-Color")
+    nmap = next(n for n in mat.node_tree.nodes if n.type == "NORMAL_MAP")
+    nsrc = source_of(nmap.inputs["Color"])
+    check(nsrc is not None and nsrc.node.type == "COMBINE_COLOR",
+          "the DirectX normal gets its green channel flipped before the Normal Map")
+    result = next((m.get("result") for m in addon._MATCHES
+                   if m["obj"] == "SM_Termo_Cuerpo"), None) or {}
+    check(set(result.get("wired", {})) == {"baseColor", "normal", "orm"}
+          and not result.get("failed") and not result.get("skipped"),
+          "the report shows baseColor, normal and orm wired (%s)"
+          % sorted(result.get("wired", {})))
+
+
+def _check_manual_add(addon, tmp, props):
+    """SM_Termo_Cuerpo was textured by the Auto-Loader just before (BaseColor,
+    Normal, ORM). Picking only an AO by hand used to rebuild the material
+    with that AO alone; with "Add to the maps already applied" it is added."""
+    cuerpo = bpy.data.objects["SM_Termo_Cuerpo"]
+    extra = os.path.join(tmp, "extra")
+    os.makedirs(extra)
+    write_png(os.path.join(extra, "Termo_Cuerpo_AO.png"), (200, 200, 200))
+    select_only([cuerpo])
+
+    def wired_files():
+        mat = material_of(cuerpo)
+        return sorted(os.path.basename(n.image.filepath) for n in mat.node_tree.nodes
+                      if n.type == "TEX_IMAGE" and n.image) if mat else []
+
+    props.manual_add = True
+    bpy.ops.texture_autoloader.manual_apply(
+        directory=extra, files=[{"name": "Termo_Cuerpo_AO.png"}])
+    got = wired_files()
+    check(got == ["Termo_Cuerpo_AO.png", "Termo_Cuerpo_BaseColor.png",
+                  "Termo_Cuerpo_Normal.png", "Termo_Cuerpo_OcclusionRoughnessMetallic.png"],
+          "adding an AO by hand keeps BaseColor, Normal and ORM (%s)" % got)
+    bsdf = next(n for n in material_of(cuerpo).node_tree.nodes if n.type == "BSDF_PRINCIPLED")
+    rough = source_of(bsdf.inputs["Roughness"])
+    check(rough is not None and rough.name == "Green",
+          "...and roughness still comes from the ORM")
+    base = source_of(bsdf.inputs["Base Color"])
+    ao_img = None
+    if base and base.node.type == "MIX":
+        ao_img = next((source_of(i).node.image for i in base.node.inputs if i.is_linked
+                       and source_of(i).node.type == "TEX_IMAGE"
+                       and "_AO" in source_of(i).node.image.filepath), None)
+    check(ao_img is not None, "...and the dedicated AO wins over the ORM's red channel")
+
+    # Doing it again must not pile up duplicates: the record says what's there.
+    bpy.ops.texture_autoloader.manual_apply(
+        directory=extra, files=[{"name": "Termo_Cuerpo_AO.png"}])
+    check(wired_files() == got, "applying the same AO twice leaves the same material")
+
+    props.manual_add = False
+    bpy.ops.texture_autoloader.manual_apply(
+        directory=extra, files=[{"name": "Termo_Cuerpo_AO.png"}])
+    check(wired_files() == ["Termo_Cuerpo_AO.png"],
+          "with the option off, the material is rebuilt with just the picked files")
+
+
+def _check_preview_editing(addon, tmp, props):
+    """In the Auto-Loader preview, before applying: add a map the scan didn't
+    find (the "+" button), and reassign from a list you can type to filter."""
+    tex = os.path.join(tmp, "textures_preview")
+    os.makedirs(tex)
+    for name in ("Termo_Tapa_BaseColor", "Termo_Tapa_Normal", "Termo_Asa_BaseColor"):
+        write_png(os.path.join(tex, name + ".png"))
+    loose = os.path.join(tmp, "loose")
+    os.makedirs(loose)
+    write_png(os.path.join(loose, "Termo_Tapa_AO.png"))
+    write_png(os.path.join(loose, "scan_final.png"))
+    tapa = make_mesh("SM_Termo_Tapa")
+    select_only([tapa])
+    props.match_mode = "object_name"
+    props.folder = tex
+    bpy.ops.texture_autoloader.scan_folder()
+    bpy.ops.texture_autoloader.smart_match()
+    index = next(i for i, m in enumerate(addon._MATCHES) if m["obj"] == "SM_Termo_Tapa")
+
+    bpy.ops.texture_autoloader.add_channel(
+        match_index=index, filepath=os.path.join(loose, "Termo_Tapa_AO.png"), map_type="AUTO")
+    channels = addon._MATCHES[index]["channels"]
+    check(set(channels) == {"baseColor", "normal", "ao"} and channels["ao"].get("added"),
+          "the + button adds the AO next to the scanned maps (%s)" % sorted(channels))
+
+    result = bpy.ops.texture_autoloader.add_channel(
+        match_index=index, filepath=os.path.join(loose, "scan_final.png"), map_type="AUTO")
+    check(result == {'CANCELLED'} and "displacement" not in channels,
+          "a file whose name says nothing is refused until a map type is picked")
+    bpy.ops.texture_autoloader.add_channel(
+        match_index=index, filepath=os.path.join(loose, "scan_final.png"),
+        map_type="displacement")
+    check("displacement" in channels, "...and accepted with the type picked by hand")
+    channels["displacement"]["enabled"] = False
+
+    bpy.ops.texture_autoloader.apply_all()
+    mat = material_of(tapa)
+    images = sorted(os.path.basename(n.image.filepath) for n in mat.node_tree.nodes
+                    if n.type == "TEX_IMAGE" and n.image) if mat else []
+    check("Termo_Tapa_AO.png" in images and "Termo_Tapa_BaseColor.png" in images,
+          "applying wires the added AO together with the scanned maps (%s)" % images)
+
+    # The reassign list: most similar set first, then filtered by typing in
+    # Blender's own search popup (the popup itself needs a UI; its items and
+    # the execute path don't).
+    bpy.context.window_manager.texture_autoloader_reassign_index = index
+    op_cls = addon.TEXTUREAUTOLOADER_OT_open_reassign_menu
+    items = addon._reassign_items(None, bpy.context)
+    ids = [i[0] for i in items]
+    check(ids[0] == addon._NONE_SET and ids[1] == "Termo_Tapa",
+          "the reassign list starts with 'unassigned' and the most similar set (%s)" % ids[:3])
+    check(op_cls.bl_property == "tex_set",
+          "the reassign list opens as a search popup (type to filter)")
+    bpy.ops.texture_autoloader.open_reassign_menu('EXEC_DEFAULT', match_index=index,
+                                                   tex_set="Termo_Asa")
+    check(addon._MATCHES[index]["tex_base"] == "Termo_Asa",
+          "picking a set from the search popup reassigns the object")
 
 
 def _check_conflicts(addon, tmp, props):

@@ -31,13 +31,27 @@ una carpeta, revisar los matches, click en Aplicar".
    todavía no tiene material propio). El matching es fuzzy (tolerante a
    typos/substrings) con un umbral de sensibilidad ajustable.
 3. **Preview** del match por objeto y por canal, antes de tocar la
-   escena — podés desactivar un canal que no querés, o reasignar a mano
-   un set de texturas o un archivo puntual. El preview además marca los
+   escena — podés desactivar un canal que no querés, reasignar a mano un
+   set de texturas (de una lista que se filtra escribiendo, con los sets
+   más parecidos arriba) o un archivo puntual, o agregar un mapa que el
+   escaneo no encontró (el botón `+` en Blender, `+ AGREGAR MAPA` en
+   Maya). El preview además marca los
    matches que probablemente estén mal (ver más abajo), así los resolvés
    antes de aplicar.
 4. **Aplica**: crea un shader nuevo por objeto y cablea baseColor,
    roughness, metallic, normal, emission, ambient occlusion (multiplicado
-   sobre base color), opacity y — sólo si lo activás — displacement.
+   sobre base color), opacity y — sólo si lo activás — displacement. Los
+   mapas empaquetados de AO/Roughness/Metallic (`_OcclusionRoughnessMetallic`,
+   `_ORM`, `_ARM`, como los del preset "Unreal Engine 4 (Packed)" de
+   Substance) se separan por canal en Maya y Blender, y a un normal DirectX
+   se le invierte el verde (ver `normal_format`).
+
+   El **modo manual** (elegir archivos a mano para el objeto seleccionado)
+   tiene un checkbox *Sumar a los mapas ya aplicados*, activado por
+   defecto: los archivos que elegís se suman al material que la herramienta
+   ya armó para ese objeto y solo reemplazan un mapa del mismo tipo — por
+   ejemplo, sumar un AO a un set que aplicó el Auto-Loader sin perder el
+   resto. Desactivalo para rearmar el material solo con esos archivos.
 5. **Reporta** qué pasó con cada archivo: `✔` cableado, `✘` sin match /
    sin input para ese canal / error, `–` omitido a propósito (canal
    desactivado, displacement opcional, un duplicado de un mapa ya usado),
@@ -249,6 +263,7 @@ clave:
 | `suggest_conflict_resolution` | Propone una asignación 1 a 1 cuando hay objetos en conflicto (por defecto `true`; nunca se aplica solo) |
 | `enable_udim_detection` | Desactivalo si tu convención de nombres genera falsos positivos de UDIM |
 | `enable_displacement_wiring` | Apagado por defecto — ver arriba |
+| `normal_format` | `"auto"` (por defecto), `"opengl"` o `"directx"`. Auto lee `Normal_DirectX` / `Normal_OpenGL` / `_DX` / `_GL` del nombre y, si no dice nada, asume DirectX en un set que tiene un ORM empaquetado |
 | `language` | `"en"` o `"es"` — idioma por defecto de la UI |
 | `suffix_strip_list` / `map_types` | El vocabulario de tipos de mapa (baseColor, roughness, ...) — extendelo si tu preset de export de Substance usa otros sufijos |
 
