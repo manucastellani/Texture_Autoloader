@@ -35,9 +35,9 @@ una carpeta, revisar los matches, click en Aplicar".
    set de texturas (de una lista que se filtra escribiendo, con los sets
    más parecidos arriba) o un archivo puntual, o agregar un mapa que el
    escaneo no encontró (el botón `+` en Blender, `+ AGREGAR MAPA` en
-   Maya). Un objeto con set siempre lista baseColor, normal, roughness,
-   metallic y AO: uno vacío lo dice (o de qué canal del ORM sale) y se
-   puede completar a mano. El preview además marca los
+   Maya). En Maya y Blender, un objeto con set siempre lista baseColor,
+   normal, roughness, metallic y AO: uno vacío lo dice (o de qué canal del
+   ORM sale) y se puede completar a mano. El preview además marca los
    matches que probablemente estén mal (ver más abajo), así los resolvés
    antes de aplicar.
 4. **Aplica**: crea un shader nuevo por objeto y cablea baseColor,
@@ -264,6 +264,7 @@ clave:
 | `ambiguity_margin` | Qué tan cerca tiene que estar el segundo candidato para reportar el match como ambiguo (por defecto `0.05`) |
 | `suggest_conflict_resolution` | Propone una asignación 1 a 1 cuando hay objetos en conflicto (por defecto `true`; nunca se aplica solo) |
 | `enable_udim_detection` | Desactivalo si tu convención de nombres genera falsos positivos de UDIM |
+| `preview_slots` | Qué slots de mapa lista siempre el preview, incluso vacíos (Maya y Blender). Los ids que no estén en `map_types` se ignoran |
 | `enable_displacement_wiring` | Apagado por defecto — ver arriba |
 | `normal_format` | `"auto"` (por defecto), `"opengl"` o `"directx"`. Auto lee `Normal_DirectX` / `Normal_OpenGL` / `_DX` / `_GL` del nombre y, si no dice nada, asume DirectX en un set que tiene un ORM empaquetado |
 | `language` | `"en"` o `"es"` — idioma por defecto de la UI |

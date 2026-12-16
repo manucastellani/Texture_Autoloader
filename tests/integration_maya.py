@@ -348,6 +348,19 @@ def check_new_widgets(ta, dlg):
     empty = top.child(3)
     check(not (empty.flags() & ta.QtCore.Qt.ItemIsUserCheckable),
           "an empty slot has no checkbox")
+
+    #  Un canal destildado que igual sale del ORM: el apply lo cablea desde
+    #  ahi, asi que la fila tiene que decirlo y no mostrar solo el archivo.
+    dlg.matches = [core.build_entry_from_files(
+        "SM_Orm", "Orm", ["/t/Orm_BaseColor.png", "/t/Orm_Roughness.png",
+                          "/t/Orm_OcclusionRoughnessMetallic.png"], dlg._cfg())]
+    dlg.matches[0]["channels"]["roughness"]["enabled"] = False
+    dlg._populate_tree()
+    top = dlg.tree_matches.topLevelItem(0)
+    rough = [top.child(i).text(0) for i in range(top.childCount())
+             if top.child(i).text(0).split()[0] == "roughness"]
+    check(bool(rough) and "ORM" in rough[0].upper() and "G" in rough[0],
+          "a disabled channel says the ORM feeds it (%r)" % (rough[0] if rough else None))
     names = ["MAT_TermoMS_Cuerpo", "MAT_TermoMS_PicoTapa", "M_Mate"]
     pick = ta.FilterPickDialog(dlg, "t", "l", names, pinned="-", placeholder="filter")
     pick.edit_filter.setText("pico tapa")

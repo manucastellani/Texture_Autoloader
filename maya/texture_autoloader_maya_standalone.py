@@ -876,8 +876,12 @@ def mesh_base_name(obj: str, mesh_prefixes: List[str]) -> str:
 # "txa" is this tool's own Blender material suffix (M_<name>_TXA): without it,
 # re-running Smart Match in Material ID mode compared "Rock_TXA" instead of
 # "Rock" against the texture sets.
-_MATERIAL_SUFFIX_RE = re.compile(r'[_]?(mat|material|shader|sg|txa)$', re.I)
-_BLENDER_DUP_RE = re.compile(r'\.\d{3,}$')
+# The trailing \d is the duplicate index a DCC appends to a copy: Maya can't
+# put a "." in a node name, so "M_Rock_TXA" duplicates as "M_Rock_TXA1" and
+# the suffix has to be stripped with the index attached. Only right after a
+# known suffix -- a bare trailing digit elsewhere is part of the name
+# ("lambert1", "blinn1", which the Unreal port treats as generic slots).
+_MATERIAL_SUFFIX_RE = re.compile(r'[_]?(mat|material|shader|sg|txa)\d{0,4}$', re.I)
 
 
 def material_base_name(material: str, mesh_prefixes: List[str]) -> str:
@@ -886,9 +890,9 @@ def material_base_name(material: str, mesh_prefixes: List[str]) -> str:
     sometimes inherits the asset's prefix, e.g. "M_Character_Skin") and
     typical shader suffixes ("_MAT", "_Material", "_Shader", "_SG") when
     present."""
-    # Blender's ".001" on a duplicated name isn't part of the material's
-    # identity: "M_Rock_TXA.002" has to compare like "M_Rock_TXA".
-    n = _BLENDER_DUP_RE.sub('', material)
+    # The duplicate index isn't part of the material's identity: "M_Rock_TXA.002"
+    # (Blender) and "M_Rock_TXA_001" have to compare like "M_Rock_TXA".
+    n = _DUPLICATE_INDEX_RE.sub('', material)
     for p in mesh_prefixes:
         if n.upper().startswith(p.upper()):
             n = n[len(p):]
@@ -1544,7 +1548,11 @@ def preview_slots(match: Dict[str, Any], config: Dict[str, Any]
     Primero van siempre los slots de config["preview_slots"] (vacíos si el
     set no tiene archivo, para poder agregarlo a mano); después, cualquier
     otro mapa que el set sí tenga (orm, emission, opacity...). Un objeto sin
-    set no muestra slots vacíos: primero hay que asignarle uno."""
+    set no muestra slots vacíos: primero hay que asignarle uno.
+
+    La nota del ORM se calcula contra los canales HABILITADOS, igual que el
+    apply: un roughness destildado con un ORM activo sale igual del canal G,
+    así que esa fila tiene archivo (apagado) Y nota."""
     channels = match.get("channels") or {}
     if not match.get("tex_base"):
         return [(mid, ch, None) for mid, ch in channels.items()]
@@ -1555,12 +1563,31 @@ def preview_slots(match: Dict[str, Any], config: Dict[str, Any]
             for channel, target in packed_targets(packed, files):
                 covered.setdefault(target, (packed, channel))
     rows = []
-    slots = [s for s in config.get("preview_slots", DEFAULT_CONFIG["preview_slots"])]
-    for map_id in slots:
+    for map_id in preview_slot_ids(config):
         rows.append((map_id, channels.get(map_id),
-                     None if map_id in channels else covered.get(map_id)))
-    rows += [(mid, ch, None) for mid, ch in channels.items() if mid not in slots]
+                     None if map_id in files else covered.get(map_id)))
+    listed = {r[0] for r in rows}
+    rows += [(mid, ch, None) for mid, ch in channels.items() if mid not in listed]
     return rows
+
+
+def preview_slot_ids(config: Dict[str, Any]) -> List[str]:
+    """Los slots fijos del preview, saneados: sin repetidos (dos filas con el
+    mismo map_id se desincronizan al tildarlas) y sólo los tipos de mapa que
+    el config/preset realmente define — un slot que no está en `map_types` no
+    se puede cablear, así que mostrarlo es ofrecer algo que después falla.
+
+    Un valor mal escrito a mano (null, un string) cae al default en vez de
+    romper el panel: esto se llama desde el draw() de Blender."""
+    slots = config.get("preview_slots")
+    if not isinstance(slots, list):
+        slots = DEFAULT_CONFIG["preview_slots"]
+    known = {mt["id"] for mt in config.get("map_types") or ()}
+    ids: List[str] = []
+    for slot in slots:
+        if isinstance(slot, str) and slot not in ids and (not known or slot in known):
+            ids.append(slot)
+    return ids
 
 
 def _filter_key(text: str) -> str:
@@ -3477,10 +3504,17 @@ class TextureAutoloaderDialog(QtWidgets.QDialog):
         return text, color
 
     def _make_channel_item(self, parent: QtWidgets.QTreeWidgetItem, match_idx: int,
-                            map_id: str, ch: Dict[str, Any]) -> QtWidgets.QTreeWidgetItem:
+                            map_id: str, ch: Dict[str, Any],
+                            packed: Optional[Tuple[str, str]] = None
+                            ) -> QtWidgets.QTreeWidgetItem:
         fname = os.path.basename(ch["file"])
         tag_key = channel_tag_key(ch)
         tag = self._t(tag_key) if tag_key else ""
+        # Canal destildado que igual sale de un ORM: el apply lo cablea desde
+        # ahí, así que la fila lo dice en vez de mostrar sólo el archivo apagado.
+        if packed:
+            tag += "  " + self._t("slot_from_packed", packed=packed[0].upper(),
+                                  channel=packed[1])
         child = QtWidgets.QTreeWidgetItem([f"      {map_id:<12}  {fname}{tag}"])
         child.setData(0, QtCore.Qt.UserRole, (match_idx, map_id))
         child.setFlags(child.flags() | QtCore.Qt.ItemIsUserCheckable)
@@ -3525,7 +3559,7 @@ class TextureAutoloaderDialog(QtWidgets.QDialog):
                 if ch is None:
                     self._make_empty_slot_item(top, idx, map_id, packed)
                 else:
-                    self._make_channel_item(top, idx, map_id, ch)
+                    self._make_channel_item(top, idx, map_id, ch, packed)
             self.tree_matches.addTopLevelItem(top)
         self.tree_matches.blockSignals(False)
         self._refresh_match_status()

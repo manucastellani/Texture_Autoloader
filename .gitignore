@@ -16,6 +16,11 @@ texture_autoloader.log.*
 *.blend2
 *.blend3
 
+# Heavy local test data and captures — see CLAUDE.md: never versioned
+/sandbox/
+/screenshots/
+/Claude outputs/
+
 # Editor / OS cruft
 .vscode/
 .idea/

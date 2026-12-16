@@ -32,10 +32,10 @@ click Apply."
    scene — disable a channel you don't want, manually reassign a texture
    set (from a list you filter by typing, most similar sets first) or a
    single file, or add a map the scan didn't find (the `+` button in
-   Blender, `+ ADD MAP` in Maya). An object with a set always lists
-   baseColor, normal, roughness, metallic and AO: an empty one says so (or
-   which ORM channel feeds it) and can be filled by hand. The preview also
-   flags the matches that
+   Blender, `+ ADD MAP` in Maya). In Maya and Blender an object with a set
+   always lists baseColor, normal, roughness, metallic and AO: an empty one
+   says so (or which ORM channel feeds it) and can be filled by hand. The
+   preview also flags the matches that
    are probably wrong (see below), so you resolve them before applying.
 4. **Apply**: creates a new shader per object and wires baseColor,
    roughness, metallic, normal, emission, ambient occlusion (multiplied
@@ -251,6 +251,7 @@ running script, pre-filled with sensible defaults. Key options:
 | `ambiguity_margin` | How close the runner-up has to be for the match to be reported as ambiguous (default `0.05`) |
 | `suggest_conflict_resolution` | Propose a one-to-one assignment when objects collide (default `true`; it is only ever a suggestion) |
 | `enable_udim_detection` | Turn off if your naming convention triggers UDIM false positives |
+| `preview_slots` | Which map slots the preview always lists, empty ones included (Maya and Blender). Ids not in `map_types` are ignored |
 | `enable_displacement_wiring` | Off by default — see above |
 | `normal_format` | `"auto"` (default), `"opengl"` or `"directx"`. Auto reads `Normal_DirectX` / `Normal_OpenGL` / `_DX` / `_GL` from the name and otherwise assumes DirectX for a set with a packed ORM map |
 | `language` | `"en"` or `"es"` — default UI language |

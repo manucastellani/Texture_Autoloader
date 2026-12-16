@@ -1704,10 +1704,17 @@ class TextureAutoloaderDialog(QtWidgets.QDialog):
         return text, color
 
     def _make_channel_item(self, parent: QtWidgets.QTreeWidgetItem, match_idx: int,
-                            map_id: str, ch: Dict[str, Any]) -> QtWidgets.QTreeWidgetItem:
+                            map_id: str, ch: Dict[str, Any],
+                            packed: Optional[Tuple[str, str]] = None
+                            ) -> QtWidgets.QTreeWidgetItem:
         fname = os.path.basename(ch["file"])
         tag_key = core.channel_tag_key(ch)
         tag = self._t(tag_key) if tag_key else ""
+        # Canal destildado que igual sale de un ORM: el apply lo cablea desde
+        # ahí, así que la fila lo dice en vez de mostrar sólo el archivo apagado.
+        if packed:
+            tag += "  " + self._t("slot_from_packed", packed=packed[0].upper(),
+                                  channel=packed[1])
         child = QtWidgets.QTreeWidgetItem([f"      {map_id:<12}  {fname}{tag}"])
         child.setData(0, QtCore.Qt.UserRole, (match_idx, map_id))
         child.setFlags(child.flags() | QtCore.Qt.ItemIsUserCheckable)
@@ -1752,7 +1759,7 @@ class TextureAutoloaderDialog(QtWidgets.QDialog):
                 if ch is None:
                     self._make_empty_slot_item(top, idx, map_id, packed)
                 else:
-                    self._make_channel_item(top, idx, map_id, ch)
+                    self._make_channel_item(top, idx, map_id, ch, packed)
             self.tree_matches.addTopLevelItem(top)
         self.tree_matches.blockSignals(False)
         self._refresh_match_status()
