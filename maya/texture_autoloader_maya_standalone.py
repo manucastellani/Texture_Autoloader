@@ -2841,6 +2841,40 @@ QCheckBox {
     color: #ECEDF2;
     spacing: 8px;
 }
+/* ── Selector con filtro (reasignar set / tipo de mapa) ─────── */
+QDialog#FilterPickDialog {
+    background-color: #16171D;
+    color: #ECEDF2;
+}
+QDialog#FilterPickDialog QLabel {
+    color: #C7C9D6;
+}
+QDialog#FilterPickDialog QLineEdit {
+    background-color: #21222B;
+    border: 1px solid #2A2C38;
+    border-radius: 8px;
+    padding: 6px 8px;
+    color: #ECEDF2;
+}
+QDialog#FilterPickDialog QLineEdit:focus {
+    border: 1px solid #8B5CF6;
+}
+QDialog#FilterPickDialog QListWidget {
+    background-color: #101116;
+    border: 1px solid #24252E;
+    border-radius: 10px;
+    color: #C7C9D6;
+    padding: 4px;
+    outline: none;
+}
+QDialog#FilterPickDialog QListWidget::item {
+    padding: 5px 6px;
+    border-radius: 6px;
+}
+QDialog#FilterPickDialog QListWidget::item:selected {
+    background-color: #2A2C38;
+    color: #ECEDF2;
+}
 QProgressBar {
     background-color: #21222B;
     border: none;
@@ -2878,6 +2912,10 @@ class FilterPickDialog(QtWidgets.QDialog):
                  current: Optional[str] = None, pinned: Optional[str] = None,
                  placeholder: str = ""):
         super().__init__(parent)
+        self.setObjectName("FilterPickDialog")
+        # Hereda la hoja de estilo del panel si tiene padre; sin padre
+        # (o en un Maya con paleta clara) se la pone explícitamente.
+        self.setStyleSheet(_STYLESHEET)
         self.setWindowTitle(title)
         self.setMinimumSize(380, 420)
         self.options = list(options)
