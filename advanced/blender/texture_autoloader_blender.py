@@ -210,7 +210,10 @@ def _t(key: str, **kwargs) -> str:
 #  BLENDER — WIRING (Principled BSDF)
 # ══════════════════════════════════════════════════════════════
 
-_MAT_NAME_RE = re.compile(r'^M_.+_TXA\d*$')
+# Acepta el ".001" que Blender le agrega a un nombre repetido: sin eso, una
+# copia "M_Rock_TXA.001" no se reconocía como propia, no se limpiaba, y cada
+# aplicación dejaba otro material huérfano y otro sufijo.
+_MAT_NAME_RE = re.compile(r'^M_.+_TXA\d*(\.\d{3,})?$')
 
 
 def _find_autoloader_material(obj: "bpy.types.Object") -> Optional["bpy.types.Material"]:
@@ -374,6 +377,17 @@ def _cleanup_existing_material(obj: "bpy.types.Object") -> int:
         return 0
 
 
+def _free_material_name(mat_name: str) -> None:
+    """Si un material de esta herramienta sin usuarios ocupa el nombre que
+    vamos a crear (quedó huérfano de una versión anterior, de un undo o de
+    un crash), lo borra, así el material nuevo se llama "M_X_TXA" y no
+    "M_X_TXA.001"."""
+    for mat in list(bpy.data.materials):
+        if mat.users == 0 and not mat.use_fake_user and _MAT_NAME_RE.match(mat.name) \
+                and re.sub(r'\.\d{3,}$', '', mat.name) == mat_name:
+            bpy.data.materials.remove(mat)
+
+
 def _color_socket(sockets, name: str) -> "bpy.types.NodeSocket":
     """El nodo Mix tiene sockets float / vector / color que comparten el
     nombre ("A", "B", "Result"): pedimos explícitamente el de color en vez
@@ -420,6 +434,7 @@ def process_textures(obj_name: str, mat_basename: str, channel_files: Dict[str, 
     _cleanup_existing_material(obj)
 
     mat_name = f"M_{mat_basename}_TXA"
+    _free_material_name(mat_name)
     mat = bpy.data.materials.new(name=mat_name)
     mat.use_nodes = True
     node_tree = mat.node_tree
@@ -1240,6 +1255,7 @@ class TEXTUREAUTOLOADER_PT_main(Panel):
         if _MATCHES:
             box.label(text=core.tr(L, "preview_label"))
             preview_col = box.column(align=True)
+            config = _effective_config(props)   # una vez por dibujado, no por objeto
             for idx, m in enumerate(_MATCHES):
                 row = preview_col.box().column(align=True)
                 header = row.row(align=True)
@@ -1262,18 +1278,35 @@ class TEXTUREAUTOLOADER_PT_main(Panel):
                     TEXTUREAUTOLOADER_OT_remove_match.bl_idname, text="", icon='X')
                 remove_op.match_index = idx
 
-                for map_id, ch in m["channels"].items():
+                for map_id, ch, packed in core.preview_slots(m, config):
                     ch_row = row.row(align=True)
-                    toggle_op = ch_row.operator(
-                        TEXTUREAUTOLOADER_OT_toggle_channel.bl_idname,
-                        text=map_id,
-                        depress=ch["enabled"],
-                    )
-                    toggle_op.match_index = idx
-                    toggle_op.map_id = map_id
-                    tag_key = core.channel_tag_key(ch)
-                    tag = core.tr(L, tag_key) if tag_key else ""
-                    ch_row.label(text=os.path.basename(ch["file"]) + tag)
+                    if ch is None:
+                        # Slot sin archivo: el nombre apagado y "— vacío —"
+                        # (o de qué canal del ORM sale), con un + para elegirlo.
+                        name_col = ch_row.row(align=True)
+                        name_col.enabled = False
+                        name_col.operator(TEXTUREAUTOLOADER_OT_toggle_channel.bl_idname,
+                                          text=map_id, depress=False)
+                        info = (core.tr(L, "slot_from_packed", packed=packed[0].upper(),
+                                        channel=packed[1]) if packed
+                                else core.tr(L, "slot_empty"))
+                        ch_row.label(text=info)
+                    else:
+                        toggle_op = ch_row.operator(
+                            TEXTUREAUTOLOADER_OT_toggle_channel.bl_idname,
+                            text=map_id,
+                            depress=ch["enabled"],
+                        )
+                        toggle_op.match_index = idx
+                        toggle_op.map_id = map_id
+                        tag_key = core.channel_tag_key(ch)
+                        tag = core.tr(L, tag_key) if tag_key else ""
+                        ch_row.label(text=os.path.basename(ch["file"]) + tag)
+                    if m["tex_base"] and any(mt["id"] == map_id for mt in config["map_types"]):
+                        slot_op = ch_row.operator(TEXTUREAUTOLOADER_OT_add_channel.bl_idname,
+                                                  text="", icon='FILEBROWSER')
+                        slot_op.match_index = idx
+                        slot_op.map_type = map_id
 
             box.label(text=props.match_status)
 

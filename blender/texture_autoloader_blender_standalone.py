@@ -106,6 +106,10 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "udim_tag": "  (UDIM)",
         "overridden_tag": "  (manually replaced)",
         "added_tag": "  (added by hand)",
+        "slot_empty": "— empty —",
+        "slot_from_packed": "from {packed} ({channel})",
+        "slot_empty_hint": "  (double-click to add)",
+        "tip_add_slot": "Pick a file for this map",
         "map_type_auto": "Detect from the name",
         "dialog_add_map_title": "Add map to {obj}",
         "dialog_add_map_type": "Map type:",
@@ -269,6 +273,10 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "udim_tag": "  (UDIM)",
         "overridden_tag": "  (reemplazado a mano)",
         "added_tag": "  (agregado a mano)",
+        "slot_empty": "— vacío —",
+        "slot_from_packed": "sale del {packed} ({channel})",
+        "slot_empty_hint": "  (doble clic para agregar)",
+        "tip_add_slot": "Elegir un archivo para este mapa",
         "map_type_auto": "Detectar por el nombre",
         "dialog_add_map_title": "Agregar mapa a {obj}",
         "dialog_add_map_type": "Tipo de mapa:",
@@ -479,6 +487,10 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     # exports produce. The front-ends flip the green channel when the
     # convention doesn't match the DCC's.
     "normal_format": "auto",
+    # Map slots the preview always shows for an object with a texture set,
+    # even when the set has no file for them ("— empty —", with a + to pick
+    # one by hand). Any other map the set does have is listed after these.
+    "preview_slots": ["baseColor", "normal", "roughness", "metallic", "ao"],
     # Broad list used ONLY to strip the map-type suffix from the asset
     # name when grouping files in scan_texture_folder.
     "suffix_strip_list": [
@@ -871,6 +883,7 @@ def mesh_base_name(obj: str, mesh_prefixes: List[str]) -> str:
 # re-running Smart Match in Material ID mode compared "Rock_TXA" instead of
 # "Rock" against the texture sets.
 _MATERIAL_SUFFIX_RE = re.compile(r'[_]?(mat|material|shader|sg|txa)$', re.I)
+_BLENDER_DUP_RE = re.compile(r'\.\d{3,}$')
 
 
 def material_base_name(material: str, mesh_prefixes: List[str]) -> str:
@@ -879,7 +892,9 @@ def material_base_name(material: str, mesh_prefixes: List[str]) -> str:
     sometimes inherits the asset's prefix, e.g. "M_Character_Skin") and
     typical shader suffixes ("_MAT", "_Material", "_Shader", "_SG") when
     present."""
-    n = material
+    # Blender's ".001" on a duplicated name isn't part of the material's
+    # identity: "M_Rock_TXA.002" has to compare like "M_Rock_TXA".
+    n = _BLENDER_DUP_RE.sub('', material)
     for p in mesh_prefixes:
         if n.upper().startswith(p.upper()):
             n = n[len(p):]
@@ -1526,6 +1541,34 @@ def channel_tag_key(channel: Dict[str, Any]) -> Optional[str]:
     return None
 
 
+def preview_slots(match: Dict[str, Any], config: Dict[str, Any]
+                  ) -> List[Tuple[str, Optional[Dict[str, Any]], Optional[Tuple[str, str]]]]:
+    """Las filas de mapas que muestra el preview para un objeto con set:
+    [(map_id, canal o None si está vacío, (mapa empaquetado, canal R/G/B)
+    si ese slot lo cubre un ORM)].
+
+    Primero van siempre los slots de config["preview_slots"] (vacíos si el
+    set no tiene archivo, para poder agregarlo a mano); después, cualquier
+    otro mapa que el set sí tenga (orm, emission, opacity...). Un objeto sin
+    set no muestra slots vacíos: primero hay que asignarle uno."""
+    channels = match.get("channels") or {}
+    if not match.get("tex_base"):
+        return [(mid, ch, None) for mid, ch in channels.items()]
+    files = {mid: ch["file"] for mid, ch in channels.items() if ch.get("enabled", True)}
+    covered: Dict[str, Tuple[str, str]] = {}
+    for packed in PACKED_LAYOUTS:
+        if packed in files:
+            for channel, target in packed_targets(packed, files):
+                covered.setdefault(target, (packed, channel))
+    rows = []
+    slots = [s for s in config.get("preview_slots", DEFAULT_CONFIG["preview_slots"])]
+    for map_id in slots:
+        rows.append((map_id, channels.get(map_id),
+                     None if map_id in channels else covered.get(map_id)))
+    rows += [(mid, ch, None) for mid, ch in channels.items() if mid not in slots]
+    return rows
+
+
 def _filter_key(text: str) -> str:
     return re.sub(r'[\s_\-.]+', '', text).lower()
 
@@ -2022,7 +2065,10 @@ def _t(key: str, **kwargs) -> str:
 #  BLENDER — WIRING (Principled BSDF)
 # ══════════════════════════════════════════════════════════════
 
-_MAT_NAME_RE = re.compile(r'^M_.+_TXA\d*$')
+# Acepta el ".001" que Blender le agrega a un nombre repetido: sin eso, una
+# copia "M_Rock_TXA.001" no se reconocía como propia, no se limpiaba, y cada
+# aplicación dejaba otro material huérfano y otro sufijo.
+_MAT_NAME_RE = re.compile(r'^M_.+_TXA\d*(\.\d{3,})?$')
 
 
 def _find_autoloader_material(obj: "bpy.types.Object") -> Optional["bpy.types.Material"]:
@@ -2186,6 +2232,17 @@ def _cleanup_existing_material(obj: "bpy.types.Object") -> int:
         return 0
 
 
+def _free_material_name(mat_name: str) -> None:
+    """Si un material de esta herramienta sin usuarios ocupa el nombre que
+    vamos a crear (quedó huérfano de una versión anterior, de un undo o de
+    un crash), lo borra, así el material nuevo se llama "M_X_TXA" y no
+    "M_X_TXA.001"."""
+    for mat in list(bpy.data.materials):
+        if mat.users == 0 and not mat.use_fake_user and _MAT_NAME_RE.match(mat.name) \
+                and re.sub(r'\.\d{3,}$', '', mat.name) == mat_name:
+            bpy.data.materials.remove(mat)
+
+
 def _color_socket(sockets, name: str) -> "bpy.types.NodeSocket":
     """El nodo Mix tiene sockets float / vector / color que comparten el
     nombre ("A", "B", "Result"): pedimos explícitamente el de color en vez
@@ -2232,6 +2289,7 @@ def process_textures(obj_name: str, mat_basename: str, channel_files: Dict[str, 
     _cleanup_existing_material(obj)
 
     mat_name = f"M_{mat_basename}_TXA"
+    _free_material_name(mat_name)
     mat = bpy.data.materials.new(name=mat_name)
     mat.use_nodes = True
     node_tree = mat.node_tree
@@ -3052,6 +3110,7 @@ class TEXTUREAUTOLOADER_PT_main(Panel):
         if _MATCHES:
             box.label(text=tr(L, "preview_label"))
             preview_col = box.column(align=True)
+            config = _effective_config(props)   # una vez por dibujado, no por objeto
             for idx, m in enumerate(_MATCHES):
                 row = preview_col.box().column(align=True)
                 header = row.row(align=True)
@@ -3074,18 +3133,35 @@ class TEXTUREAUTOLOADER_PT_main(Panel):
                     TEXTUREAUTOLOADER_OT_remove_match.bl_idname, text="", icon='X')
                 remove_op.match_index = idx
 
-                for map_id, ch in m["channels"].items():
+                for map_id, ch, packed in preview_slots(m, config):
                     ch_row = row.row(align=True)
-                    toggle_op = ch_row.operator(
-                        TEXTUREAUTOLOADER_OT_toggle_channel.bl_idname,
-                        text=map_id,
-                        depress=ch["enabled"],
-                    )
-                    toggle_op.match_index = idx
-                    toggle_op.map_id = map_id
-                    tag_key = channel_tag_key(ch)
-                    tag = tr(L, tag_key) if tag_key else ""
-                    ch_row.label(text=os.path.basename(ch["file"]) + tag)
+                    if ch is None:
+                        # Slot sin archivo: el nombre apagado y "— vacío —"
+                        # (o de qué canal del ORM sale), con un + para elegirlo.
+                        name_col = ch_row.row(align=True)
+                        name_col.enabled = False
+                        name_col.operator(TEXTUREAUTOLOADER_OT_toggle_channel.bl_idname,
+                                          text=map_id, depress=False)
+                        info = (tr(L, "slot_from_packed", packed=packed[0].upper(),
+                                        channel=packed[1]) if packed
+                                else tr(L, "slot_empty"))
+                        ch_row.label(text=info)
+                    else:
+                        toggle_op = ch_row.operator(
+                            TEXTUREAUTOLOADER_OT_toggle_channel.bl_idname,
+                            text=map_id,
+                            depress=ch["enabled"],
+                        )
+                        toggle_op.match_index = idx
+                        toggle_op.map_id = map_id
+                        tag_key = channel_tag_key(ch)
+                        tag = tr(L, tag_key) if tag_key else ""
+                        ch_row.label(text=os.path.basename(ch["file"]) + tag)
+                    if m["tex_base"] and any(mt["id"] == map_id for mt in config["map_types"]):
+                        slot_op = ch_row.operator(TEXTUREAUTOLOADER_OT_add_channel.bl_idname,
+                                                  text="", icon='FILEBROWSER')
+                        slot_op.match_index = idx
+                        slot_op.map_type = map_id
 
             box.label(text=props.match_status)
 

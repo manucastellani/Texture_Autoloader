@@ -1717,11 +1717,27 @@ class TextureAutoloaderDialog(QtWidgets.QDialog):
         parent.addChild(child)
         return child
 
+    def _make_empty_slot_item(self, parent: QtWidgets.QTreeWidgetItem, match_idx: int,
+                              map_id: str, packed: Optional[Tuple[str, str]]
+                              ) -> QtWidgets.QTreeWidgetItem:
+        """Un slot que el set no trae: apagado, sin checkbox, "— vacío —" (o
+        de qué canal del ORM sale). Doble clic = elegir el archivo a mano."""
+        info = (self._t("slot_from_packed", packed=packed[0].upper(), channel=packed[1])
+                if packed else self._t("slot_empty"))
+        child = QtWidgets.QTreeWidgetItem(
+            [f"      {map_id:<12}  {info}{self._t('slot_empty_hint')}"])
+        child.setData(0, QtCore.Qt.UserRole, (match_idx, map_id))
+        child.setForeground(0, QtGui.QColor("#575A66"))
+        child.setToolTip(0, self._t("tip_add_slot"))
+        parent.addChild(child)
+        return child
+
     def _populate_tree(self) -> None:
         # Antes de dibujar: los conflictos se recalculan acá, así que después
         # de una reasignación manual los avisos de las filas quedan al día
         # (analyze_matches limpia lo anotado antes y se puede repetir).
-        self.match_summary = core.analyze_matches(self.matches, self.tex_map, self._cfg())
+        config = self._cfg()
+        self.match_summary = core.analyze_matches(self.matches, self.tex_map, config)
         self.tree_matches.blockSignals(True)
         self.tree_matches.clear()
         for idx, m in enumerate(self.matches):
@@ -1729,8 +1745,11 @@ class TextureAutoloaderDialog(QtWidgets.QDialog):
             top = QtWidgets.QTreeWidgetItem([text])
             top.setForeground(0, color)
             top.setData(0, QtCore.Qt.UserRole, idx)
-            for map_id, ch in m["channels"].items():
-                self._make_channel_item(top, idx, map_id, ch)
+            for map_id, ch, packed in core.preview_slots(m, config):
+                if ch is None:
+                    self._make_empty_slot_item(top, idx, map_id, packed)
+                else:
+                    self._make_channel_item(top, idx, map_id, ch)
             self.tree_matches.addTopLevelItem(top)
         self.tree_matches.blockSignals(False)
         self._refresh_match_status()
@@ -1910,8 +1929,11 @@ class TextureAutoloaderDialog(QtWidgets.QDialog):
         if not isinstance(data, tuple):
             return
         match_idx, map_id = data
+        ch = self.matches[match_idx]["channels"].get(map_id)
+        if ch is None:   # slot vacío: no tiene checkbox
+            return
         enabled = item.checkState(0) == QtCore.Qt.Checked
-        self.matches[match_idx]["channels"][map_id]["enabled"] = enabled
+        ch["enabled"] = enabled
         item.setForeground(0, QtGui.QColor("#C7C9D6") if enabled else QtGui.QColor("#575A66"))
 
     def _on_item_double_clicked(self, item: QtWidgets.QTreeWidgetItem, column: int) -> None:
@@ -1982,13 +2004,17 @@ class TextureAutoloaderDialog(QtWidgets.QDialog):
     def _on_edit_channel(self, match_idx: int, map_id: str) -> None:
         m = self.matches[match_idx]
         ch = m["channels"].get(map_id)
-        if not ch:
-            return
-        start_dir = os.path.dirname(ch["file"]) if ch.get("file") else (self.folder or "")
+        start_dir = os.path.dirname(ch["file"]) if ch and ch.get("file") else (self.folder or "")
         new_file, _filter = QtWidgets.QFileDialog.getOpenFileName(
             self, f"{map_id}", start_dir,
             "Images (*.png *.jpg *.jpeg *.tga *.exr *.tif *.tiff *.hdr *.bmp)")
         if not new_file:
+            return
+        if ch is None:
+            # Slot vacío: el archivo entra como ese tipo de mapa, diga lo que
+            # diga su nombre (el usuario eligió el slot).
+            core.add_channel_to_match(m, new_file, self._cfg(), map_id=map_id)
+            self._populate_tree()
             return
         ch["file"] = new_file
         ch["is_udim"] = False

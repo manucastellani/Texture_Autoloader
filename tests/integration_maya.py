@@ -336,6 +336,18 @@ def check_new_widgets(ta, dlg):
     check(dlg.btn_add_map.text().strip().endswith("ADD MAP") or "MAPA" in dlg.btn_add_map.text(),
           "the preview has the add-map button (%r)" % dlg.btn_add_map.text())
     check(dlg.chk_manual_add.isChecked(), "'Add to the maps already applied' is on by default")
+    # Empty slots in the real tree: a set with only BaseColor + Normal.
+    core = getattr(ta, "core", ta)   # the single-file build inlines the core
+    dlg.matches = [core.build_entry_from_files(
+        "SM_Slot", "Slot", ["/t/Slot_BaseColor.png", "/t/Slot_Normal.png"], dlg._cfg())]
+    dlg._populate_tree()
+    top = dlg.tree_matches.topLevelItem(0)
+    rows = [top.child(i).text(0).split()[0] for i in range(top.childCount())]
+    check(rows == ["baseColor", "normal", "roughness", "metallic", "ao"],
+          "the tree shows the empty slots too (%s)" % rows)
+    empty = top.child(3)
+    check(not (empty.flags() & ta.QtCore.Qt.ItemIsUserCheckable),
+          "an empty slot has no checkbox")
     names = ["MAT_TermoMS_Cuerpo", "MAT_TermoMS_PicoTapa", "M_Mate"]
     pick = ta.FilterPickDialog(dlg, "t", "l", names, pinned="-", placeholder="filter")
     pick.edit_filter.setText("pico tapa")

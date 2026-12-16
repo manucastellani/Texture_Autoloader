@@ -216,6 +216,9 @@ def run(tmp):
     # ── Preview: add a map, and the searchable reassign list ───
     _check_preview_editing(addon, tmp, props)
 
+    # ── Re-applying never leaves .001 duplicates behind ─────────
+    _check_reapply_names(addon, tmp, props)
+
     # ── Matching conflicts, in the real panel ───────────────────
     #  Rescans a different folder, so it goes last.
     _check_conflicts(addon, tmp, props)
@@ -350,6 +353,18 @@ def _check_preview_editing(addon, tmp, props):
     check("displacement" in channels, "...and accepted with the type picked by hand")
     channels["displacement"]["enabled"] = False
 
+    core = getattr(addon, "core", addon)   # the single-file build inlines the core
+    rows = {r[0]: r for r in core.preview_slots(
+        addon._MATCHES[index], addon._effective_config(props))}
+    check(rows["metallic"][1] is None and rows["roughness"][1] is None,
+          "the preview lists metallic and roughness as empty slots")
+    bpy.ops.texture_autoloader.add_channel(
+        match_index=index, filepath=os.path.join(loose, "scan_final.png"),
+        map_type="metallic")
+    check(channels.get("metallic", {}).get("file", "").endswith("scan_final.png"),
+          "an empty slot is filled by hand with the file picked for it")
+    channels["metallic"]["enabled"] = False
+
     bpy.ops.texture_autoloader.apply_all()
     mat = material_of(tapa)
     images = sorted(os.path.basename(n.image.filepath) for n in mat.node_tree.nodes
@@ -372,6 +387,38 @@ def _check_preview_editing(addon, tmp, props):
                                                    tex_set="Termo_Asa")
     check(addon._MATCHES[index]["tex_base"] == "Termo_Asa",
           "picking a set from the search popup reassigns the object")
+
+
+def _check_reapply_names(addon, tmp, props):
+    """Found on a real scene: once a material was named "M_X_TXA.001" (a
+    crash, an undo, an older orphan), the tool stopped recognizing it as its
+    own, left it behind on every apply, and Material ID matching stopped
+    finding the set because it compared "X_TXA.002"."""
+    tex = os.path.join(tmp, "textures_names")
+    os.makedirs(tex)
+    for map_name in ("BaseColor", "Normal"):
+        write_png(os.path.join(tex, "Jarra_%s.png" % map_name))
+    jarra = make_mesh("SM_Jarra")
+    select_only([jarra])
+    props.match_mode = "object_name"
+    props.folder = tex
+    bpy.ops.texture_autoloader.scan_folder()
+    bpy.ops.texture_autoloader.smart_match()
+    bpy.ops.texture_autoloader.apply_all()
+    # Simulate the bad state: an orphan holding the name, and the object's
+    # material carrying Blender's duplicate suffix.
+    material_of(jarra).name = "M_Jarra_TXA.001"
+    orphan = bpy.data.materials.new("M_Jarra_TXA")
+    check(material_of(jarra).name == "M_Jarra_TXA.001" and orphan.name == "M_Jarra_TXA",
+          "set up: the object's material is M_Jarra_TXA.001 and an orphan holds M_Jarra_TXA")
+    props.match_mode = "material_id"
+    for _ in range(2):
+        bpy.ops.texture_autoloader.smart_match()
+        bpy.ops.texture_autoloader.apply_all()
+    names = sorted(m.name for m in bpy.data.materials if m.name.startswith("M_Jarra"))
+    check(names == ["M_Jarra_TXA"] and material_of(jarra).name == "M_Jarra_TXA",
+          "re-applying in Material ID mode cleans up and keeps one M_Jarra_TXA (%s)" % names)
+    props.match_mode = "object_name"
 
 
 def _check_conflicts(addon, tmp, props):
