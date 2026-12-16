@@ -216,6 +216,11 @@ def run(tmp):
     # ── Preview: add a map, and the searchable reassign list ───
     _check_preview_editing(addon, tmp, props)
 
+    # ── An orphan no longer forces a .001 on re-apply ───────────
+    #  Ojo: dos objetos cuyos nombres colapsan al mismo base (LOD0/LOD1,
+    #  Shift+D) SI se quedan con M_X_TXA + M_X_TXA.001, a proposito.
+    _check_reapply_names(addon, tmp, props)
+
     # ── Matching conflicts, in the real panel ───────────────────
     #  Rescans a different folder, so it goes last.
     _check_conflicts(addon, tmp, props)
@@ -350,12 +355,26 @@ def _check_preview_editing(addon, tmp, props):
     check("displacement" in channels, "...and accepted with the type picked by hand")
     channels["displacement"]["enabled"] = False
 
+    core = getattr(addon, "core", addon)   # the single-file build inlines the core
+    rows = {r[0]: r for r in core.preview_slots(
+        addon._MATCHES[index], addon._effective_config(props))}
+    check(rows["metallic"][1] is None and rows["roughness"][1] is None,
+          "the preview lists metallic and roughness as empty slots")
+    bpy.ops.texture_autoloader.add_channel(
+        match_index=index, filepath=os.path.join(loose, "scan_final.png"),
+        map_type="metallic")
+    check(channels.get("metallic", {}).get("file", "").endswith("scan_final.png"),
+          "an empty slot is filled by hand with the file picked for it")
+
     bpy.ops.texture_autoloader.apply_all()
     mat = material_of(tapa)
     images = sorted(os.path.basename(n.image.filepath) for n in mat.node_tree.nodes
                     if n.type == "TEX_IMAGE" and n.image) if mat else []
     check("Termo_Tapa_AO.png" in images and "Termo_Tapa_BaseColor.png" in images,
           "applying wires the added AO together with the scanned maps (%s)" % images)
+    #  Lo que llenamos a mano tiene que terminar en el shader, no sólo en el dict.
+    check(images.count("scan_final.png") == 1,
+          "the hand-filled metallic slot reaches the node tree too (%s)" % images)
 
     # The reassign list: most similar set first, then filtered by typing in
     # Blender's own search popup (the popup itself needs a UI; its items and
@@ -372,6 +391,67 @@ def _check_preview_editing(addon, tmp, props):
                                                    tex_set="Termo_Asa")
     check(addon._MATCHES[index]["tex_base"] == "Termo_Asa",
           "picking a set from the search popup reassigns the object")
+
+
+def _check_reapply_names(addon, tmp, props):
+    """Found on a real scene: once a material was named "M_X_TXA.001" (a
+    crash, an undo, an older orphan), the tool stopped recognizing it as its
+    own, left it behind on every apply, and Material ID matching stopped
+    finding the set because it compared "X_TXA.002"."""
+    tex = os.path.join(tmp, "textures_names")
+    os.makedirs(tex)
+    for map_name in ("BaseColor", "Normal"):
+        write_png(os.path.join(tex, "Jarra_%s.png" % map_name))
+    jarra = make_mesh("SM_Jarra")
+    select_only([jarra])
+    props.match_mode = "object_name"
+    props.folder = tex
+    bpy.ops.texture_autoloader.scan_folder()
+    bpy.ops.texture_autoloader.smart_match()
+    bpy.ops.texture_autoloader.apply_all()
+    # Simulate the bad state: an orphan holding the name, and the object's
+    # material carrying Blender's duplicate suffix.
+    applied = material_of(jarra)
+    if not check(applied is not None, "SM_Jarra got a material to rename"):
+        return
+    applied.name = "M_Jarra_TXA.001"
+    orphan = bpy.data.materials.new("M_Jarra_TXA")
+    check(applied.name == "M_Jarra_TXA.001" and orphan.name == "M_Jarra_TXA",
+          "set up: the object's material is M_Jarra_TXA.001 and an orphan holds M_Jarra_TXA")
+    props.match_mode = "material_id"
+    for _ in range(2):
+        bpy.ops.texture_autoloader.smart_match()
+        bpy.ops.texture_autoloader.apply_all()
+    names = sorted(m.name for m in bpy.data.materials if m.name.startswith("M_Jarra"))
+    check(names == ["M_Jarra_TXA"] and material_of(jarra).name == "M_Jarra_TXA",
+          "re-applying in Material ID mode cleans up and keeps one M_Jarra_TXA (%s)" % names)
+
+    # Un material de la herramienta COMPARTIDO con otros objetos no se borra:
+    # el datablock se va, y los demas quedan con el slot vacio y en gris.
+    shared = material_of(jarra)
+    otros = [make_mesh("SM_Jarra_copia%d" % i) for i in range(2)]
+    for ob in otros:
+        ob.data.materials.append(shared)
+    select_only([jarra])
+    bpy.ops.texture_autoloader.smart_match()
+    bpy.ops.texture_autoloader.apply_all()
+    sobreviven = [material_of(ob) is not None for ob in otros]
+    check(all(sobreviven),
+          "re-applying to one object keeps the material of the others that share it")
+    for ob in otros:
+        bpy.data.objects.remove(ob)
+
+    # Y un huerfano protegido con fake user tampoco, ni sus hermanos .001.
+    protegido = bpy.data.materials.new("M_Escudo_TXA")
+    protegido.use_fake_user = True
+    hermano = bpy.data.materials.new("M_Escudo_TXA.001")
+    addon._free_material_name("M_Escudo_TXA")
+    check(protegido.name in bpy.data.materials and hermano.name in bpy.data.materials,
+          "freeing a name leaves a fake-user material and its .001 siblings alone")
+    hermano.use_fake_user = False
+    protegido.use_fake_user = False
+
+    props.match_mode = "object_name"
 
 
 def _check_conflicts(addon, tmp, props):

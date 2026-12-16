@@ -100,6 +100,10 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "udim_tag": "  (UDIM)",
         "overridden_tag": "  (manually replaced)",
         "added_tag": "  (added by hand)",
+        "slot_empty": "— empty —",
+        "slot_from_packed": "from {packed} ({channel})",
+        "slot_empty_hint": "  (double-click to add)",
+        "tip_add_slot": "Pick a file for this map",
         "map_type_auto": "Detect from the name",
         "dialog_add_map_title": "Add map to {obj}",
         "dialog_add_map_type": "Map type:",
@@ -263,6 +267,10 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "udim_tag": "  (UDIM)",
         "overridden_tag": "  (reemplazado a mano)",
         "added_tag": "  (agregado a mano)",
+        "slot_empty": "— vacío —",
+        "slot_from_packed": "sale del {packed} ({channel})",
+        "slot_empty_hint": "  (doble clic para agregar)",
+        "tip_add_slot": "Elegir un archivo para este mapa",
         "map_type_auto": "Detectar por el nombre",
         "dialog_add_map_title": "Agregar mapa a {obj}",
         "dialog_add_map_type": "Tipo de mapa:",
@@ -473,6 +481,10 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     # exports produce. The front-ends flip the green channel when the
     # convention doesn't match the DCC's.
     "normal_format": "auto",
+    # Map slots the preview always shows for an object with a texture set,
+    # even when the set has no file for them ("— empty —", with a + to pick
+    # one by hand). Any other map the set does have is listed after these.
+    "preview_slots": ["baseColor", "normal", "roughness", "metallic", "ao"],
     # Broad list used ONLY to strip the map-type suffix from the asset
     # name when grouping files in scan_texture_folder.
     "suffix_strip_list": [
@@ -864,7 +876,12 @@ def mesh_base_name(obj: str, mesh_prefixes: List[str]) -> str:
 # "txa" is this tool's own Blender material suffix (M_<name>_TXA): without it,
 # re-running Smart Match in Material ID mode compared "Rock_TXA" instead of
 # "Rock" against the texture sets.
-_MATERIAL_SUFFIX_RE = re.compile(r'[_]?(mat|material|shader|sg|txa)$', re.I)
+# The trailing \d is the duplicate index a DCC appends to a copy: Maya can't
+# put a "." in a node name, so "M_Rock_TXA" duplicates as "M_Rock_TXA1" and
+# the suffix has to be stripped with the index attached. Only right after a
+# known suffix -- a bare trailing digit elsewhere is part of the name
+# ("lambert1", "blinn1", which the Unreal port treats as generic slots).
+_MATERIAL_SUFFIX_RE = re.compile(r'[_]?(mat|material|shader|sg|txa)\d{0,4}$', re.I)
 
 
 def material_base_name(material: str, mesh_prefixes: List[str]) -> str:
@@ -873,7 +890,9 @@ def material_base_name(material: str, mesh_prefixes: List[str]) -> str:
     sometimes inherits the asset's prefix, e.g. "M_Character_Skin") and
     typical shader suffixes ("_MAT", "_Material", "_Shader", "_SG") when
     present."""
-    n = material
+    # The duplicate index isn't part of the material's identity: "M_Rock_TXA.002"
+    # (Blender) and "M_Rock_TXA_001" have to compare like "M_Rock_TXA".
+    n = _DUPLICATE_INDEX_RE.sub('', material)
     for p in mesh_prefixes:
         if n.upper().startswith(p.upper()):
             n = n[len(p):]
@@ -1518,6 +1537,57 @@ def channel_tag_key(channel: Dict[str, Any]) -> Optional[str]:
     if channel.get("is_udim"):
         return "udim_tag"
     return None
+
+
+def preview_slots(match: Dict[str, Any], config: Dict[str, Any]
+                  ) -> List[Tuple[str, Optional[Dict[str, Any]], Optional[Tuple[str, str]]]]:
+    """Las filas de mapas que muestra el preview para un objeto con set:
+    [(map_id, canal o None si está vacío, (mapa empaquetado, canal R/G/B)
+    si ese slot lo cubre un ORM)].
+
+    Primero van siempre los slots de config["preview_slots"] (vacíos si el
+    set no tiene archivo, para poder agregarlo a mano); después, cualquier
+    otro mapa que el set sí tenga (orm, emission, opacity...). Un objeto sin
+    set no muestra slots vacíos: primero hay que asignarle uno.
+
+    La nota del ORM se calcula contra los canales HABILITADOS, igual que el
+    apply: un roughness destildado con un ORM activo sale igual del canal G,
+    así que esa fila tiene archivo (apagado) Y nota."""
+    channels = match.get("channels") or {}
+    if not match.get("tex_base"):
+        return [(mid, ch, None) for mid, ch in channels.items()]
+    files = {mid: ch["file"] for mid, ch in channels.items() if ch.get("enabled", True)}
+    covered: Dict[str, Tuple[str, str]] = {}
+    for packed in PACKED_LAYOUTS:
+        if packed in files:
+            for channel, target in packed_targets(packed, files):
+                covered.setdefault(target, (packed, channel))
+    rows = []
+    for map_id in preview_slot_ids(config):
+        rows.append((map_id, channels.get(map_id),
+                     None if map_id in files else covered.get(map_id)))
+    listed = {r[0] for r in rows}
+    rows += [(mid, ch, None) for mid, ch in channels.items() if mid not in listed]
+    return rows
+
+
+def preview_slot_ids(config: Dict[str, Any]) -> List[str]:
+    """Los slots fijos del preview, saneados: sin repetidos (dos filas con el
+    mismo map_id se desincronizan al tildarlas) y sólo los tipos de mapa que
+    el config/preset realmente define — un slot que no está en `map_types` no
+    se puede cablear, así que mostrarlo es ofrecer algo que después falla.
+
+    Un valor mal escrito a mano (null, un string) cae al default en vez de
+    romper el panel: esto se llama desde el draw() de Blender."""
+    slots = config.get("preview_slots")
+    if not isinstance(slots, list):
+        slots = DEFAULT_CONFIG["preview_slots"]
+    known = {mt["id"] for mt in config.get("map_types") or ()}
+    ids: List[str] = []
+    for slot in slots:
+        if isinstance(slot, str) and slot not in ids and (not known or slot in known):
+            ids.append(slot)
+    return ids
 
 
 def _filter_key(text: str) -> str:
@@ -3434,10 +3504,17 @@ class TextureAutoloaderDialog(QtWidgets.QDialog):
         return text, color
 
     def _make_channel_item(self, parent: QtWidgets.QTreeWidgetItem, match_idx: int,
-                            map_id: str, ch: Dict[str, Any]) -> QtWidgets.QTreeWidgetItem:
+                            map_id: str, ch: Dict[str, Any],
+                            packed: Optional[Tuple[str, str]] = None
+                            ) -> QtWidgets.QTreeWidgetItem:
         fname = os.path.basename(ch["file"])
         tag_key = channel_tag_key(ch)
         tag = self._t(tag_key) if tag_key else ""
+        # Canal destildado que igual sale de un ORM: el apply lo cablea desde
+        # ahí, así que la fila lo dice en vez de mostrar sólo el archivo apagado.
+        if packed:
+            tag += "  " + self._t("slot_from_packed", packed=packed[0].upper(),
+                                  channel=packed[1])
         child = QtWidgets.QTreeWidgetItem([f"      {map_id:<12}  {fname}{tag}"])
         child.setData(0, QtCore.Qt.UserRole, (match_idx, map_id))
         child.setFlags(child.flags() | QtCore.Qt.ItemIsUserCheckable)
@@ -3447,11 +3524,30 @@ class TextureAutoloaderDialog(QtWidgets.QDialog):
         parent.addChild(child)
         return child
 
+    def _make_empty_slot_item(self, parent: QtWidgets.QTreeWidgetItem, match_idx: int,
+                              map_id: str, packed: Optional[Tuple[str, str]]
+                              ) -> QtWidgets.QTreeWidgetItem:
+        """Un slot que el set no trae: apagado, sin checkbox, "— vacío —" (o
+        de qué canal del ORM sale). Doble clic = elegir el archivo a mano."""
+        info = (self._t("slot_from_packed", packed=packed[0].upper(), channel=packed[1])
+                if packed else self._t("slot_empty"))
+        child = QtWidgets.QTreeWidgetItem(
+            [f"      {map_id:<12}  {info}{self._t('slot_empty_hint')}"])
+        child.setData(0, QtCore.Qt.UserRole, (match_idx, map_id))
+        # QTreeWidgetItem nace "checkable": sin sacarlo, Espacio le hacía
+        # aparecer un checkbox a un slot que no tiene archivo.
+        child.setFlags(child.flags() & ~QtCore.Qt.ItemIsUserCheckable)
+        child.setForeground(0, QtGui.QColor("#575A66"))
+        child.setToolTip(0, self._t("tip_add_slot"))
+        parent.addChild(child)
+        return child
+
     def _populate_tree(self) -> None:
         # Antes de dibujar: los conflictos se recalculan acá, así que después
         # de una reasignación manual los avisos de las filas quedan al día
         # (analyze_matches limpia lo anotado antes y se puede repetir).
-        self.match_summary = analyze_matches(self.matches, self.tex_map, self._cfg())
+        config = self._cfg()
+        self.match_summary = analyze_matches(self.matches, self.tex_map, config)
         self.tree_matches.blockSignals(True)
         self.tree_matches.clear()
         for idx, m in enumerate(self.matches):
@@ -3459,8 +3555,11 @@ class TextureAutoloaderDialog(QtWidgets.QDialog):
             top = QtWidgets.QTreeWidgetItem([text])
             top.setForeground(0, color)
             top.setData(0, QtCore.Qt.UserRole, idx)
-            for map_id, ch in m["channels"].items():
-                self._make_channel_item(top, idx, map_id, ch)
+            for map_id, ch, packed in preview_slots(m, config):
+                if ch is None:
+                    self._make_empty_slot_item(top, idx, map_id, packed)
+                else:
+                    self._make_channel_item(top, idx, map_id, ch, packed)
             self.tree_matches.addTopLevelItem(top)
         self.tree_matches.blockSignals(False)
         self._refresh_match_status()
@@ -3640,8 +3739,11 @@ class TextureAutoloaderDialog(QtWidgets.QDialog):
         if not isinstance(data, tuple):
             return
         match_idx, map_id = data
+        ch = self.matches[match_idx]["channels"].get(map_id)
+        if ch is None:   # slot vacío: no tiene checkbox
+            return
         enabled = item.checkState(0) == QtCore.Qt.Checked
-        self.matches[match_idx]["channels"][map_id]["enabled"] = enabled
+        ch["enabled"] = enabled
         item.setForeground(0, QtGui.QColor("#C7C9D6") if enabled else QtGui.QColor("#575A66"))
 
     def _on_item_double_clicked(self, item: QtWidgets.QTreeWidgetItem, column: int) -> None:
@@ -3712,13 +3814,17 @@ class TextureAutoloaderDialog(QtWidgets.QDialog):
     def _on_edit_channel(self, match_idx: int, map_id: str) -> None:
         m = self.matches[match_idx]
         ch = m["channels"].get(map_id)
-        if not ch:
-            return
-        start_dir = os.path.dirname(ch["file"]) if ch.get("file") else (self.folder or "")
+        start_dir = os.path.dirname(ch["file"]) if ch and ch.get("file") else (self.folder or "")
         new_file, _filter = QtWidgets.QFileDialog.getOpenFileName(
             self, f"{map_id}", start_dir,
             "Images (*.png *.jpg *.jpeg *.tga *.exr *.tif *.tiff *.hdr *.bmp)")
         if not new_file:
+            return
+        if ch is None:
+            # Slot vacío: el archivo entra como ese tipo de mapa, diga lo que
+            # diga su nombre (el usuario eligió el slot).
+            add_channel_to_match(m, new_file, self._cfg(), map_id=map_id)
+            self._populate_tree()
             return
         ch["file"] = new_file
         ch["is_udim"] = False

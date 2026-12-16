@@ -336,6 +336,31 @@ def check_new_widgets(ta, dlg):
     check(dlg.btn_add_map.text().strip().endswith("ADD MAP") or "MAPA" in dlg.btn_add_map.text(),
           "the preview has the add-map button (%r)" % dlg.btn_add_map.text())
     check(dlg.chk_manual_add.isChecked(), "'Add to the maps already applied' is on by default")
+    # Empty slots in the real tree: a set with only BaseColor + Normal.
+    core = getattr(ta, "core", ta)   # the single-file build inlines the core
+    dlg.matches = [core.build_entry_from_files(
+        "SM_Slot", "Slot", ["/t/Slot_BaseColor.png", "/t/Slot_Normal.png"], dlg._cfg())]
+    dlg._populate_tree()
+    top = dlg.tree_matches.topLevelItem(0)
+    rows = [top.child(i).text(0).split()[0] for i in range(top.childCount())]
+    check(rows == ["baseColor", "normal", "roughness", "metallic", "ao"],
+          "the tree shows the empty slots too (%s)" % rows)
+    empty = top.child(3)
+    check(not (empty.flags() & ta.QtCore.Qt.ItemIsUserCheckable),
+          "an empty slot has no checkbox")
+
+    #  Un canal destildado que igual sale del ORM: el apply lo cablea desde
+    #  ahi, asi que la fila tiene que decirlo y no mostrar solo el archivo.
+    dlg.matches = [core.build_entry_from_files(
+        "SM_Orm", "Orm", ["/t/Orm_BaseColor.png", "/t/Orm_Roughness.png",
+                          "/t/Orm_OcclusionRoughnessMetallic.png"], dlg._cfg())]
+    dlg.matches[0]["channels"]["roughness"]["enabled"] = False
+    dlg._populate_tree()
+    top = dlg.tree_matches.topLevelItem(0)
+    rough = [top.child(i).text(0) for i in range(top.childCount())
+             if top.child(i).text(0).split()[0] == "roughness"]
+    check(bool(rough) and "ORM" in rough[0].upper() and "G" in rough[0],
+          "a disabled channel says the ORM feeds it (%r)" % (rough[0] if rough else None))
     names = ["MAT_TermoMS_Cuerpo", "MAT_TermoMS_PicoTapa", "M_Mate"]
     pick = ta.FilterPickDialog(dlg, "t", "l", names, pinned="-", placeholder="filter")
     pick.edit_filter.setText("pico tapa")

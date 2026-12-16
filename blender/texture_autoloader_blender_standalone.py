@@ -106,6 +106,10 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "udim_tag": "  (UDIM)",
         "overridden_tag": "  (manually replaced)",
         "added_tag": "  (added by hand)",
+        "slot_empty": "— empty —",
+        "slot_from_packed": "from {packed} ({channel})",
+        "slot_empty_hint": "  (double-click to add)",
+        "tip_add_slot": "Pick a file for this map",
         "map_type_auto": "Detect from the name",
         "dialog_add_map_title": "Add map to {obj}",
         "dialog_add_map_type": "Map type:",
@@ -269,6 +273,10 @@ TRANSLATIONS: Dict[str, Dict[str, str]] = {
         "udim_tag": "  (UDIM)",
         "overridden_tag": "  (reemplazado a mano)",
         "added_tag": "  (agregado a mano)",
+        "slot_empty": "— vacío —",
+        "slot_from_packed": "sale del {packed} ({channel})",
+        "slot_empty_hint": "  (doble clic para agregar)",
+        "tip_add_slot": "Elegir un archivo para este mapa",
         "map_type_auto": "Detectar por el nombre",
         "dialog_add_map_title": "Agregar mapa a {obj}",
         "dialog_add_map_type": "Tipo de mapa:",
@@ -479,6 +487,10 @@ DEFAULT_CONFIG: Dict[str, Any] = {
     # exports produce. The front-ends flip the green channel when the
     # convention doesn't match the DCC's.
     "normal_format": "auto",
+    # Map slots the preview always shows for an object with a texture set,
+    # even when the set has no file for them ("— empty —", with a + to pick
+    # one by hand). Any other map the set does have is listed after these.
+    "preview_slots": ["baseColor", "normal", "roughness", "metallic", "ao"],
     # Broad list used ONLY to strip the map-type suffix from the asset
     # name when grouping files in scan_texture_folder.
     "suffix_strip_list": [
@@ -870,7 +882,12 @@ def mesh_base_name(obj: str, mesh_prefixes: List[str]) -> str:
 # "txa" is this tool's own Blender material suffix (M_<name>_TXA): without it,
 # re-running Smart Match in Material ID mode compared "Rock_TXA" instead of
 # "Rock" against the texture sets.
-_MATERIAL_SUFFIX_RE = re.compile(r'[_]?(mat|material|shader|sg|txa)$', re.I)
+# The trailing \d is the duplicate index a DCC appends to a copy: Maya can't
+# put a "." in a node name, so "M_Rock_TXA" duplicates as "M_Rock_TXA1" and
+# the suffix has to be stripped with the index attached. Only right after a
+# known suffix -- a bare trailing digit elsewhere is part of the name
+# ("lambert1", "blinn1", which the Unreal port treats as generic slots).
+_MATERIAL_SUFFIX_RE = re.compile(r'[_]?(mat|material|shader|sg|txa)\d{0,4}$', re.I)
 
 
 def material_base_name(material: str, mesh_prefixes: List[str]) -> str:
@@ -879,7 +896,9 @@ def material_base_name(material: str, mesh_prefixes: List[str]) -> str:
     sometimes inherits the asset's prefix, e.g. "M_Character_Skin") and
     typical shader suffixes ("_MAT", "_Material", "_Shader", "_SG") when
     present."""
-    n = material
+    # The duplicate index isn't part of the material's identity: "M_Rock_TXA.002"
+    # (Blender) and "M_Rock_TXA_001" have to compare like "M_Rock_TXA".
+    n = _DUPLICATE_INDEX_RE.sub('', material)
     for p in mesh_prefixes:
         if n.upper().startswith(p.upper()):
             n = n[len(p):]
@@ -1526,6 +1545,57 @@ def channel_tag_key(channel: Dict[str, Any]) -> Optional[str]:
     return None
 
 
+def preview_slots(match: Dict[str, Any], config: Dict[str, Any]
+                  ) -> List[Tuple[str, Optional[Dict[str, Any]], Optional[Tuple[str, str]]]]:
+    """Las filas de mapas que muestra el preview para un objeto con set:
+    [(map_id, canal o None si está vacío, (mapa empaquetado, canal R/G/B)
+    si ese slot lo cubre un ORM)].
+
+    Primero van siempre los slots de config["preview_slots"] (vacíos si el
+    set no tiene archivo, para poder agregarlo a mano); después, cualquier
+    otro mapa que el set sí tenga (orm, emission, opacity...). Un objeto sin
+    set no muestra slots vacíos: primero hay que asignarle uno.
+
+    La nota del ORM se calcula contra los canales HABILITADOS, igual que el
+    apply: un roughness destildado con un ORM activo sale igual del canal G,
+    así que esa fila tiene archivo (apagado) Y nota."""
+    channels = match.get("channels") or {}
+    if not match.get("tex_base"):
+        return [(mid, ch, None) for mid, ch in channels.items()]
+    files = {mid: ch["file"] for mid, ch in channels.items() if ch.get("enabled", True)}
+    covered: Dict[str, Tuple[str, str]] = {}
+    for packed in PACKED_LAYOUTS:
+        if packed in files:
+            for channel, target in packed_targets(packed, files):
+                covered.setdefault(target, (packed, channel))
+    rows = []
+    for map_id in preview_slot_ids(config):
+        rows.append((map_id, channels.get(map_id),
+                     None if map_id in files else covered.get(map_id)))
+    listed = {r[0] for r in rows}
+    rows += [(mid, ch, None) for mid, ch in channels.items() if mid not in listed]
+    return rows
+
+
+def preview_slot_ids(config: Dict[str, Any]) -> List[str]:
+    """Los slots fijos del preview, saneados: sin repetidos (dos filas con el
+    mismo map_id se desincronizan al tildarlas) y sólo los tipos de mapa que
+    el config/preset realmente define — un slot que no está en `map_types` no
+    se puede cablear, así que mostrarlo es ofrecer algo que después falla.
+
+    Un valor mal escrito a mano (null, un string) cae al default en vez de
+    romper el panel: esto se llama desde el draw() de Blender."""
+    slots = config.get("preview_slots")
+    if not isinstance(slots, list):
+        slots = DEFAULT_CONFIG["preview_slots"]
+    known = {mt["id"] for mt in config.get("map_types") or ()}
+    ids: List[str] = []
+    for slot in slots:
+        if isinstance(slot, str) and slot not in ids and (not known or slot in known):
+            ids.append(slot)
+    return ids
+
+
 def _filter_key(text: str) -> str:
     return re.sub(r'[\s_\-.]+', '', text).lower()
 
@@ -1881,13 +1951,19 @@ def build_report(matches: List[Dict[str, Any]], language: str = DEFAULT_LANGUAGE
 # ══════════════════════════════════════════════════════════════
 
 
+_APP_DIR: Optional[str] = None
+
+
 def _app_dir() -> str:
-    try:
-        base = os.path.dirname(os.path.abspath(__file__))
-        os.makedirs(base, exist_ok=True)
-        return base
-    except Exception:
-        return os.path.expanduser("~")
+    global _APP_DIR
+    if _APP_DIR is None:
+        try:
+            base = os.path.dirname(os.path.abspath(__file__))
+            os.makedirs(base, exist_ok=True)
+        except Exception:
+            base = os.path.expanduser("~")
+        _APP_DIR = base
+    return _APP_DIR
 
 
 def _warn(message: str) -> None:
@@ -1975,8 +2051,35 @@ def _refresh_match_status(props) -> Dict[str, Any]:
     return _MATCH_SUMMARY
 
 
+_CONFIG_CACHE: Dict[str, Any] = {}
+
+
 def _config() -> Dict[str, Any]:
-    return load_config(_app_dir(), warn_fn=_warn)
+    """El config de disco, memoizado por fecha de modificacion.
+
+    Blender llama al draw() del panel en cada redibujado (basta mover el mouse
+    por encima) y el preview necesita el config ahi: sin esta memo, cada cuadro
+    abria y parseaba el JSON una vez por fila, y un archivo ilegible imprimia
+    el warning y escribia en el log a esa misma velocidad. Nadie muta el dict
+    que se devuelve (apply_naming_preset copia), asi que compartirlo es seguro."""
+    path = os.path.join(_app_dir(), CONFIG_FILENAME)
+
+    def _stamp():
+        try:
+            st = os.stat(path)
+            return (st.st_mtime_ns, st.st_size)
+        except OSError:
+            return None          # todavia no existe: load_config lo crea
+
+    stamp = _stamp()
+    if stamp is not None and _CONFIG_CACHE.get("stamp") == stamp:
+        return _CONFIG_CACHE["config"]
+    config = load_config(_app_dir(), warn_fn=_warn)
+    stamp = _stamp()
+    if stamp is not None:
+        _CONFIG_CACHE["stamp"] = stamp
+        _CONFIG_CACHE["config"] = config
+    return config
 
 
 def _effective_config(props) -> Dict[str, Any]:
@@ -2022,7 +2125,10 @@ def _t(key: str, **kwargs) -> str:
 #  BLENDER — WIRING (Principled BSDF)
 # ══════════════════════════════════════════════════════════════
 
-_MAT_NAME_RE = re.compile(r'^M_.+_TXA\d*$')
+# Acepta el ".001" que Blender le agrega a un nombre repetido: sin eso, una
+# copia "M_Rock_TXA.001" no se reconocía como propia, no se limpiaba, y cada
+# aplicación dejaba otro material huérfano y otro sufijo.
+_MAT_NAME_RE = re.compile(r'^M_.+_TXA\d*(\.\d{3,})?$')
 
 
 def _find_autoloader_material(obj: "bpy.types.Object") -> Optional["bpy.types.Material"]:
@@ -2175,6 +2281,15 @@ def _cleanup_existing_material(obj: "bpy.types.Object") -> int:
         return 0
     users = mat.users
     name = mat.name
+    if users > 1 or mat.library is not None:
+        # Lo usa alguien más (otro objeto, un fake user) o viene de una
+        # librería linkeada: borrar el datablock les vaciaría el slot y los
+        # dejaría en gris sin avisar. Lo soltamos de ESTE objeto nomás — el
+        # materials.clear() de process_textures hace la desvinculación.
+        get_logger(_app_dir()).info(
+            f"[TextureAutoloader] Previous material '{name}' is shared "
+            f"({users} user(s)) — unlinking it from {obj.name} instead of deleting it.")
+        return 0
     try:
         bpy.data.materials.remove(mat, do_unlink=True)
         get_logger(_app_dir()).info(
@@ -2184,6 +2299,28 @@ def _cleanup_existing_material(obj: "bpy.types.Object") -> int:
     except Exception as e:
         _warn(f"Could not remove previous material '{name}' from {obj.name}: {e}")
         return 0
+
+
+def _free_material_name(mat_name: str) -> None:
+    """Si un material de esta herramienta sin usuarios ocupa EXACTAMENTE el
+    nombre que vamos a crear (quedó huérfano de una versión anterior, de un
+    undo o de un crash), lo borra, así el material nuevo se llama "M_X_TXA" y
+    no "M_X_TXA.001".
+
+    Sólo ese nombre: comparar contra el nombre sin sufijo se llevaba puestos
+    todos los hermanos ".001/.002" sin usuarios, que no estaban estorbando. Y
+    nada linkeado de una librería, que `users == 0` no protege."""
+    for mat in list(bpy.data.materials):
+        if (mat.name == mat_name and mat.users == 0 and not mat.use_fake_user
+                and mat.library is None and _MAT_NAME_RE.match(mat.name)):
+            try:
+                bpy.data.materials.remove(mat)
+                get_logger(_app_dir()).info(
+                    f"[TextureAutoloader] Removed the orphan material '{mat_name}' "
+                    f"(0 users) that was holding the name.")
+            except Exception as e:
+                _warn(f"Could not free the material name '{mat_name}': {e}")
+            return
 
 
 def _color_socket(sockets, name: str) -> "bpy.types.NodeSocket":
@@ -2232,6 +2369,7 @@ def process_textures(obj_name: str, mat_basename: str, channel_files: Dict[str, 
     _cleanup_existing_material(obj)
 
     mat_name = f"M_{mat_basename}_TXA"
+    _free_material_name(mat_name)
     mat = bpy.data.materials.new(name=mat_name)
     mat.use_nodes = True
     node_tree = mat.node_tree
@@ -2802,8 +2940,14 @@ def _map_type_items(self, context):
     global _MAP_TYPE_ITEMS
     map_types = (_effective_config(context.scene.texture_autoloader)["map_types"]
                  if context and context.scene else _config()["map_types"])
-    _MAP_TYPE_ITEMS = [("AUTO", _t("map_type_auto"), "")] + [
+    items = [("AUTO", _t("map_type_auto"), "")] + [
         (mt["id"], mt["id"], "") for mt in map_types]
+    # Blender se queda con una referencia a lo que devuelve este callback, asi
+    # que sólo se rebindea cuando cambió de verdad: asignar map_type en el
+    # draw() del panel lo llama una vez por boton y antes rearmaba la lista
+    # entera cada vez.
+    if items != _MAP_TYPE_ITEMS:
+        _MAP_TYPE_ITEMS = items
     return _MAP_TYPE_ITEMS
 
 
@@ -3052,6 +3196,7 @@ class TEXTUREAUTOLOADER_PT_main(Panel):
         if _MATCHES:
             box.label(text=tr(L, "preview_label"))
             preview_col = box.column(align=True)
+            config = _effective_config(props)   # una vez por dibujado, no por objeto
             for idx, m in enumerate(_MATCHES):
                 row = preview_col.box().column(align=True)
                 header = row.row(align=True)
@@ -3074,18 +3219,40 @@ class TEXTUREAUTOLOADER_PT_main(Panel):
                     TEXTUREAUTOLOADER_OT_remove_match.bl_idname, text="", icon='X')
                 remove_op.match_index = idx
 
-                for map_id, ch in m["channels"].items():
+                for map_id, ch, packed in preview_slots(m, config):
                     ch_row = row.row(align=True)
-                    toggle_op = ch_row.operator(
-                        TEXTUREAUTOLOADER_OT_toggle_channel.bl_idname,
-                        text=map_id,
-                        depress=ch["enabled"],
-                    )
-                    toggle_op.match_index = idx
-                    toggle_op.map_id = map_id
-                    tag_key = channel_tag_key(ch)
-                    tag = tr(L, tag_key) if tag_key else ""
-                    ch_row.label(text=os.path.basename(ch["file"]) + tag)
+                    packed_note = (tr(L, "slot_from_packed", packed=packed[0].upper(),
+                                           channel=packed[1]) if packed else "")
+                    if ch is None:
+                        # Slot sin archivo: el nombre apagado y "— vacío —"
+                        # (o de qué canal del ORM sale), con el botón para elegirlo.
+                        name_col = ch_row.row(align=True)
+                        name_col.enabled = False
+                        name_col.operator(TEXTUREAUTOLOADER_OT_toggle_channel.bl_idname,
+                                          text=map_id, depress=False)
+                        ch_row.label(text=packed_note or tr(L, "slot_empty"))
+                        #  Sólo acá: en una fila que YA tiene archivo esto pasaría
+                        #  por add_channel_to_match, que reactiva el canal y borra
+                        #  los duplicados que el escaneo había dejado en "ignored".
+                        slot_op = ch_row.operator(TEXTUREAUTOLOADER_OT_add_channel.bl_idname,
+                                                  text="", icon='FILEBROWSER')
+                        slot_op.match_index = idx
+                        slot_op.map_type = map_id
+                    else:
+                        toggle_op = ch_row.operator(
+                            TEXTUREAUTOLOADER_OT_toggle_channel.bl_idname,
+                            text=map_id,
+                            depress=ch["enabled"],
+                        )
+                        toggle_op.match_index = idx
+                        toggle_op.map_id = map_id
+                        tag_key = channel_tag_key(ch)
+                        tag = tr(L, tag_key) if tag_key else ""
+                        # Destildado pero cubierto por un ORM: el apply lo cablea
+                        # desde ahí igual, así que la fila lo dice.
+                        if packed_note:
+                            tag += "  " + packed_note
+                        ch_row.label(text=os.path.basename(ch["file"]) + tag)
 
             box.label(text=props.match_status)
 

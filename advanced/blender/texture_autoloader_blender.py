@@ -69,13 +69,19 @@ if _CORE_DIR not in sys.path:
 import texture_autoloader_core as core  # noqa: E402
 
 
+_APP_DIR: Optional[str] = None
+
+
 def _app_dir() -> str:
-    try:
-        base = os.path.dirname(os.path.abspath(__file__))
-        os.makedirs(base, exist_ok=True)
-        return base
-    except Exception:
-        return os.path.expanduser("~")
+    global _APP_DIR
+    if _APP_DIR is None:
+        try:
+            base = os.path.dirname(os.path.abspath(__file__))
+            os.makedirs(base, exist_ok=True)
+        except Exception:
+            base = os.path.expanduser("~")
+        _APP_DIR = base
+    return _APP_DIR
 
 
 def _warn(message: str) -> None:
@@ -163,8 +169,35 @@ def _refresh_match_status(props) -> Dict[str, Any]:
     return _MATCH_SUMMARY
 
 
+_CONFIG_CACHE: Dict[str, Any] = {}
+
+
 def _config() -> Dict[str, Any]:
-    return core.load_config(_app_dir(), warn_fn=_warn)
+    """El config de disco, memoizado por fecha de modificacion.
+
+    Blender llama al draw() del panel en cada redibujado (basta mover el mouse
+    por encima) y el preview necesita el config ahi: sin esta memo, cada cuadro
+    abria y parseaba el JSON una vez por fila, y un archivo ilegible imprimia
+    el warning y escribia en el log a esa misma velocidad. Nadie muta el dict
+    que se devuelve (apply_naming_preset copia), asi que compartirlo es seguro."""
+    path = os.path.join(_app_dir(), core.CONFIG_FILENAME)
+
+    def _stamp():
+        try:
+            st = os.stat(path)
+            return (st.st_mtime_ns, st.st_size)
+        except OSError:
+            return None          # todavia no existe: load_config lo crea
+
+    stamp = _stamp()
+    if stamp is not None and _CONFIG_CACHE.get("stamp") == stamp:
+        return _CONFIG_CACHE["config"]
+    config = core.load_config(_app_dir(), warn_fn=_warn)
+    stamp = _stamp()
+    if stamp is not None:
+        _CONFIG_CACHE["stamp"] = stamp
+        _CONFIG_CACHE["config"] = config
+    return config
 
 
 def _effective_config(props) -> Dict[str, Any]:
@@ -210,7 +243,10 @@ def _t(key: str, **kwargs) -> str:
 #  BLENDER — WIRING (Principled BSDF)
 # ══════════════════════════════════════════════════════════════
 
-_MAT_NAME_RE = re.compile(r'^M_.+_TXA\d*$')
+# Acepta el ".001" que Blender le agrega a un nombre repetido: sin eso, una
+# copia "M_Rock_TXA.001" no se reconocía como propia, no se limpiaba, y cada
+# aplicación dejaba otro material huérfano y otro sufijo.
+_MAT_NAME_RE = re.compile(r'^M_.+_TXA\d*(\.\d{3,})?$')
 
 
 def _find_autoloader_material(obj: "bpy.types.Object") -> Optional["bpy.types.Material"]:
@@ -363,6 +399,15 @@ def _cleanup_existing_material(obj: "bpy.types.Object") -> int:
         return 0
     users = mat.users
     name = mat.name
+    if users > 1 or mat.library is not None:
+        # Lo usa alguien más (otro objeto, un fake user) o viene de una
+        # librería linkeada: borrar el datablock les vaciaría el slot y los
+        # dejaría en gris sin avisar. Lo soltamos de ESTE objeto nomás — el
+        # materials.clear() de process_textures hace la desvinculación.
+        core.get_logger(_app_dir()).info(
+            f"[TextureAutoloader] Previous material '{name}' is shared "
+            f"({users} user(s)) — unlinking it from {obj.name} instead of deleting it.")
+        return 0
     try:
         bpy.data.materials.remove(mat, do_unlink=True)
         core.get_logger(_app_dir()).info(
@@ -372,6 +417,28 @@ def _cleanup_existing_material(obj: "bpy.types.Object") -> int:
     except Exception as e:
         _warn(f"Could not remove previous material '{name}' from {obj.name}: {e}")
         return 0
+
+
+def _free_material_name(mat_name: str) -> None:
+    """Si un material de esta herramienta sin usuarios ocupa EXACTAMENTE el
+    nombre que vamos a crear (quedó huérfano de una versión anterior, de un
+    undo o de un crash), lo borra, así el material nuevo se llama "M_X_TXA" y
+    no "M_X_TXA.001".
+
+    Sólo ese nombre: comparar contra el nombre sin sufijo se llevaba puestos
+    todos los hermanos ".001/.002" sin usuarios, que no estaban estorbando. Y
+    nada linkeado de una librería, que `users == 0` no protege."""
+    for mat in list(bpy.data.materials):
+        if (mat.name == mat_name and mat.users == 0 and not mat.use_fake_user
+                and mat.library is None and _MAT_NAME_RE.match(mat.name)):
+            try:
+                bpy.data.materials.remove(mat)
+                core.get_logger(_app_dir()).info(
+                    f"[TextureAutoloader] Removed the orphan material '{mat_name}' "
+                    f"(0 users) that was holding the name.")
+            except Exception as e:
+                _warn(f"Could not free the material name '{mat_name}': {e}")
+            return
 
 
 def _color_socket(sockets, name: str) -> "bpy.types.NodeSocket":
@@ -420,6 +487,7 @@ def process_textures(obj_name: str, mat_basename: str, channel_files: Dict[str, 
     _cleanup_existing_material(obj)
 
     mat_name = f"M_{mat_basename}_TXA"
+    _free_material_name(mat_name)
     mat = bpy.data.materials.new(name=mat_name)
     mat.use_nodes = True
     node_tree = mat.node_tree
@@ -990,8 +1058,14 @@ def _map_type_items(self, context):
     global _MAP_TYPE_ITEMS
     map_types = (_effective_config(context.scene.texture_autoloader)["map_types"]
                  if context and context.scene else _config()["map_types"])
-    _MAP_TYPE_ITEMS = [("AUTO", _t("map_type_auto"), "")] + [
+    items = [("AUTO", _t("map_type_auto"), "")] + [
         (mt["id"], mt["id"], "") for mt in map_types]
+    # Blender se queda con una referencia a lo que devuelve este callback, asi
+    # que sólo se rebindea cuando cambió de verdad: asignar map_type en el
+    # draw() del panel lo llama una vez por boton y antes rearmaba la lista
+    # entera cada vez.
+    if items != _MAP_TYPE_ITEMS:
+        _MAP_TYPE_ITEMS = items
     return _MAP_TYPE_ITEMS
 
 
@@ -1240,6 +1314,7 @@ class TEXTUREAUTOLOADER_PT_main(Panel):
         if _MATCHES:
             box.label(text=core.tr(L, "preview_label"))
             preview_col = box.column(align=True)
+            config = _effective_config(props)   # una vez por dibujado, no por objeto
             for idx, m in enumerate(_MATCHES):
                 row = preview_col.box().column(align=True)
                 header = row.row(align=True)
@@ -1262,18 +1337,40 @@ class TEXTUREAUTOLOADER_PT_main(Panel):
                     TEXTUREAUTOLOADER_OT_remove_match.bl_idname, text="", icon='X')
                 remove_op.match_index = idx
 
-                for map_id, ch in m["channels"].items():
+                for map_id, ch, packed in core.preview_slots(m, config):
                     ch_row = row.row(align=True)
-                    toggle_op = ch_row.operator(
-                        TEXTUREAUTOLOADER_OT_toggle_channel.bl_idname,
-                        text=map_id,
-                        depress=ch["enabled"],
-                    )
-                    toggle_op.match_index = idx
-                    toggle_op.map_id = map_id
-                    tag_key = core.channel_tag_key(ch)
-                    tag = core.tr(L, tag_key) if tag_key else ""
-                    ch_row.label(text=os.path.basename(ch["file"]) + tag)
+                    packed_note = (core.tr(L, "slot_from_packed", packed=packed[0].upper(),
+                                           channel=packed[1]) if packed else "")
+                    if ch is None:
+                        # Slot sin archivo: el nombre apagado y "— vacío —"
+                        # (o de qué canal del ORM sale), con el botón para elegirlo.
+                        name_col = ch_row.row(align=True)
+                        name_col.enabled = False
+                        name_col.operator(TEXTUREAUTOLOADER_OT_toggle_channel.bl_idname,
+                                          text=map_id, depress=False)
+                        ch_row.label(text=packed_note or core.tr(L, "slot_empty"))
+                        #  Sólo acá: en una fila que YA tiene archivo esto pasaría
+                        #  por add_channel_to_match, que reactiva el canal y borra
+                        #  los duplicados que el escaneo había dejado en "ignored".
+                        slot_op = ch_row.operator(TEXTUREAUTOLOADER_OT_add_channel.bl_idname,
+                                                  text="", icon='FILEBROWSER')
+                        slot_op.match_index = idx
+                        slot_op.map_type = map_id
+                    else:
+                        toggle_op = ch_row.operator(
+                            TEXTUREAUTOLOADER_OT_toggle_channel.bl_idname,
+                            text=map_id,
+                            depress=ch["enabled"],
+                        )
+                        toggle_op.match_index = idx
+                        toggle_op.map_id = map_id
+                        tag_key = core.channel_tag_key(ch)
+                        tag = core.tr(L, tag_key) if tag_key else ""
+                        # Destildado pero cubierto por un ORM: el apply lo cablea
+                        # desde ahí igual, así que la fila lo dice.
+                        if packed_note:
+                            tag += "  " + packed_note
+                        ch_row.label(text=os.path.basename(ch["file"]) + tag)
 
             box.label(text=props.match_status)
 

@@ -133,6 +133,61 @@ def fresh_unreal(tmp):
                 "texture_autoloader_unreal_under_test")
 
 
+_MISSING = object()
+
+
+class _MonkeyPatch:
+    """Lo justo de la fixture `monkeypatch` de pytest que usan las suites, para
+    que este runner (que corre sin pytest instalado, con mayapy o el Python de
+    Blender) las pueda ejecutar igual. Todo se deshace al terminar el test."""
+
+    def __init__(self):
+        self._undo = []
+
+    def setattr(self, target, name, value):
+        self._undo.append(("attr", target, name, getattr(target, name, _MISSING)))
+        setattr(target, name, value)
+
+    def delattr(self, target, name, raising=True):
+        if hasattr(target, name):
+            self._undo.append(("attr", target, name, getattr(target, name)))
+            delattr(target, name)
+        elif raising:
+            raise AttributeError(name)
+
+    def setitem(self, mapping, key, value):
+        self._undo.append(("item", mapping, key, mapping.get(key, _MISSING)))
+        mapping[key] = value
+
+    def delitem(self, mapping, key, raising=True):
+        if key in mapping:
+            self._undo.append(("item", mapping, key, mapping[key]))
+            del mapping[key]
+        elif raising:
+            raise KeyError(key)
+
+    def setenv(self, name, value):
+        self.setitem(os.environ, name, str(value))
+
+    def delenv(self, name, raising=True):
+        self.delitem(os.environ, name, raising=raising)
+
+    def undo(self):
+        for kind, target, key, previous in reversed(self._undo):
+            if kind == "attr":
+                if previous is _MISSING:
+                    if hasattr(target, key):
+                        delattr(target, key)
+                else:
+                    setattr(target, key, previous)
+            else:
+                if previous is _MISSING:
+                    target.pop(key, None)
+                else:
+                    target[key] = previous
+        self._undo = []
+
+
 def run_module(path, label):
     module = load(path, "suite_%s_%s" % (label, os.path.basename(path)[:-3]))
     tests = [(name, func) for name, func in vars(module).items()
@@ -143,6 +198,7 @@ def run_module(path, label):
             total += 1
             label = name if not case else "%s[%s]" % (name, ",".join(map(str, case.values())))
             tmp = tempfile.mkdtemp(prefix="tal_unit_")
+            patcher = _MonkeyPatch()
             try:
                 args = dict(case)
                 for param in inspect.signature(func).parameters:
@@ -158,6 +214,8 @@ def run_module(path, label):
                         args[param] = fresh_maya(tmp)
                     elif param == "tal":
                         args[param] = fresh_unreal(tmp)
+                    elif param == "monkeypatch":
+                        args[param] = patcher
                     else:
                         raise RuntimeError("unknown fixture '%s' — add it here and in "
                                            "conftest.py" % param)
@@ -166,6 +224,7 @@ def run_module(path, label):
             except Exception:
                 failures.append((label, traceback.format_exc()))
             finally:
+                patcher.undo()
                 shutil.rmtree(tmp, ignore_errors=True)
     return passed, failures, total
 
