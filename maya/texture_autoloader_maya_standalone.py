@@ -3500,6 +3500,9 @@ class TextureAutoloaderDialog(QtWidgets.QDialog):
         child = QtWidgets.QTreeWidgetItem(
             [f"      {map_id:<12}  {info}{self._t('slot_empty_hint')}"])
         child.setData(0, QtCore.Qt.UserRole, (match_idx, map_id))
+        # QTreeWidgetItem nace "checkable": sin sacarlo, Espacio le hacía
+        # aparecer un checkbox a un slot que no tiene archivo.
+        child.setFlags(child.flags() & ~QtCore.Qt.ItemIsUserCheckable)
         child.setForeground(0, QtGui.QColor("#575A66"))
         child.setToolTip(0, self._t("tip_add_slot"))
         parent.addChild(child)
