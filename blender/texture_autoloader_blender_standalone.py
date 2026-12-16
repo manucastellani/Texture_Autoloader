@@ -2779,7 +2779,7 @@ class TEXTUREAUTOLOADER_OT_open_reassign_menu(_TranslatedTooltip, Operator):
     bl_description = "Choose another texture set for this object"
     bl_property = "tex_set"
     tooltip_key = "tip_open_reassign_menu"
-    match_index: IntProperty()
+    match_index: IntProperty(options={'HIDDEN'})
     tex_set: EnumProperty(name="Texture set", items=_reassign_items)
 
     def invoke(self, context, event):
@@ -2814,7 +2814,8 @@ class TEXTUREAUTOLOADER_OT_add_channel(_TranslatedTooltip, Operator):
     bl_label = "Add map"
     bl_description = "Add a texture file to this object's maps"
     tooltip_key = "tip_add_channel"
-    match_index: IntProperty()
+    # HIDDEN: si no, el explorador de archivos lo muestra en su costado.
+    match_index: IntProperty(options={'HIDDEN'})
     map_type: EnumProperty(name="Map type", items=_map_type_items)
     filepath: StringProperty(subtype='FILE_PATH')
     filter_glob: StringProperty(
