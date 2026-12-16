@@ -32,7 +32,10 @@ click Apply."
    scene — disable a channel you don't want, manually reassign a texture
    set (from a list you filter by typing, most similar sets first) or a
    single file, or add a map the scan didn't find (the `+` button in
-   Blender, `+ ADD MAP` in Maya). The preview also flags the matches that
+   Blender, `+ ADD MAP` in Maya). An object with a set always lists
+   baseColor, normal, roughness, metallic and AO: an empty one says so (or
+   which ORM channel feeds it) and can be filled by hand. The preview also
+   flags the matches that
    are probably wrong (see below), so you resolve them before applying.
 4. **Apply**: creates a new shader per object and wires baseColor,
    roughness, metallic, normal, emission, ambient occlusion (multiplied

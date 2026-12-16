@@ -35,7 +35,9 @@ una carpeta, revisar los matches, click en Aplicar".
    set de texturas (de una lista que se filtra escribiendo, con los sets
    más parecidos arriba) o un archivo puntual, o agregar un mapa que el
    escaneo no encontró (el botón `+` en Blender, `+ AGREGAR MAPA` en
-   Maya). El preview además marca los
+   Maya). Un objeto con set siempre lista baseColor, normal, roughness,
+   metallic y AO: uno vacío lo dice (o de qué canal del ORM sale) y se
+   puede completar a mano. El preview además marca los
    matches que probablemente estén mal (ver más abajo), así los resolvés
    antes de aplicar.
 4. **Aplica**: crea un shader nuevo por objeto y cablea baseColor,
